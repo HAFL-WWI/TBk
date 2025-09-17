@@ -799,7 +799,22 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 processing.run("gdal:rastercalculator", param, feedback=feedback, is_child_algorithm=True)
             else:
                 feedback.pushInfo(f"not rescaling MG values (factor {mg_rescale_factor}...)")
-                copy_raster_tiff(tmp_mg_aligned, mg_10m, gdal_create_options)
+                param = {
+                    'INPUT': tmp_mg_aligned,
+                    'SOURCE_CRS': None,
+                    'TARGET_CRS': None,
+                    'RESAMPLING': 0,  # nearest neighbour
+                    'NODATA': vNA,
+                    'TARGET_RESOLUTION': None,
+                    'OPTIONS': '',
+                    'DATA_TYPE': 1, # byte
+                    'TARGET_EXTENT': None,
+                    'TARGET_EXTENT_CRS': None,
+                    'MULTITHREADING': True,
+                    'EXTRA': f'{gdal_co_to_extra(gdal_create_options)} -co BIGTIFF=YES',
+                    'OUTPUT': mg_10m
+                }
+                processing.run("gdal:warpreproject", param, feedback=feedback, is_child_algorithm=True)
 
             if mg_reclassify_values:
                 feedback.pushInfo("reclassify values to coniferous proportion (0-100)...")
