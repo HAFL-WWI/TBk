@@ -73,8 +73,9 @@ def read_git_info(plugin_dir=PLUGIN_DIR):
     commit = _run_git(plugin_dir, 'rev-parse', '--short=10', 'HEAD')
     if not commit:
         return _read_git_head_without_git(plugin_dir)
-    # dirty: tracked changes or untracked (not ignored) files within the plugin folder only
-    status = _run_git(plugin_dir, 'status', '--porcelain', '--', '.')
+    # dirty: changes to tracked files within the plugin folder only; untracked files (e.g. local resource
+    # tables) do not change the code, and IDE change lists do not show them either
+    status = _run_git(plugin_dir, 'status', '--porcelain', '--untracked-files=no', '--', '.')
     return {
         'commit': commit,
         'branch': _run_git(plugin_dir, 'rev-parse', '--abbrev-ref', 'HEAD') or 'unknown',
