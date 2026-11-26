@@ -11,7 +11,8 @@ from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, 
     QgsFeature, QgsProject, QgsProcessingException, QgsProcessingParameterBoolean, \
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber
 
-from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer)
+from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
+                                                write_tbk_gpkg_metadata)
 from tbk_qgis.tbk.general.persistence_utility import (read_dict_from_toml_file, write_dict_to_toml_file)
 from tbk_qgis.tbk.general.qgis_processing_utility import QgsUtility
 from tbk_qgis.tbk.tools.A_workflows.tbk_qgis_processing_algorithm_toolsA import TBkProcessingAlgorithmToolA
@@ -200,11 +201,14 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # into their own region subdirectories, not this bk_process_dir.
         try:
             write_dict_to_toml_file(self._extract_context_params(parameters, context).__dict__, bk_process_dir,
-                                    file_name="workflow_input_config.txt")
+                                    file_name="workflow_input_config.txt",
+                                    header_comment=f"Written by '{self.displayName()}', "
+                                                   f"{self._get_version_line(context)}")
         except Exception:
             feedback.pushWarning('The TOML file was not written in the output folder because an error occurred')
 
-        # set logger
+        # set logger (log file starts with the run header: versions + effective input parameters)
+        self._update_run_header(parameters, context)
         self._configure_logging(bk_process_dir, parameters['logfile_name'], context)
         log = logging.getLogger(self.name())
 
@@ -706,7 +710,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             (TBkAddConiferousProportionAlgorithm(), parameters['stands_dg_nh']),
             (TBkAppendStandAttributesAlgorithm(), parameters['stands_dg_nh_vegZone']),
             (TBkPostprocessHdomDiff(), parameters['diff_hdom_vhm']),
-            (TBkCreateProject(), os.path.join(parameters["result_dir"], 'TBk_Project.qgz')),
+            # TBkCreateProject runs after finalize (below), so it can copy the stand map's metadata
             # cleanup tool is not included as the region maps are already cleaned up
         ]
 
@@ -738,12 +742,31 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 os.remove(parameters['final_stand_map'])
             finalize_TBk(parameters['stands_dg_nh_vegZone'], parameters['final_stand_map'],
                         context=context, feedback=feedback)
+            write_tbk_gpkg_metadata(parameters['final_stand_map'], self._get_version_line(context),
+                                    self.displayName(), os.path.join(bk_process_dir, 'workflow_input_config.txt'),
+                                    feedback)
             _mark_step_output_done(parameters['final_stand_map'])
         else:
             print(f"Skipped final cleanup, output already exists (overwrite = False)")
             feedback.pushInfo(f"Skipped final cleanup, output already exists (overwrite = False)")
         print("--------------------------------------------")
         feedback.pushInfo("--------------------------------------------")
+
+        # --- create QGIS project (after finalize, see attribution_algs_and_outputs above)
+        processing_step = processing_step + 1
+        feedback.setCurrentStep(processing_step)
+        if feedback.isCanceled():
+            return {}
+        project_output = os.path.join(parameters["result_dir"], 'TBk_Project.qgz')
+        project_alg = TBkCreateProject()
+        if not overwrite and _step_output_done(project_output):
+            feedback.pushInfo(f"Skipped {project_alg.name()}, output already exists (overwrite = False)")
+        else:
+            wf_log(f"-> {project_alg.name()}")
+            alg_start = time.time()
+            processing.run(project_alg, parameters, context=context, feedback=feedback, is_child_algorithm=True)
+            _mark_step_output_done(project_output)
+            wf_log(f"<- {project_alg.name()} done ({str(timedelta(seconds=round(time.time() - alg_start)))})")
 
         # progress info
         processing_step = processing_step + 1

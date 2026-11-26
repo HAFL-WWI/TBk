@@ -34,6 +34,7 @@ from qgis.core import (QgsProcessingOutputFile,
                        QgsProcessingParameterNumber)
 from tbk_qgis.tbk.general.persistence_utility import write_dict_to_toml_file
 from tbk_qgis.tbk.general.tbk_utilities import ensure_dir
+from tbk_qgis.tbk.general.tbk_version_info import format_tbk_version
 from tbk_qgis.tbk.tools.C_stand_delineation.bk_hafl_ClassificationHelper import ClassificationHelper as helper
 from tbk_qgis.tbk.tools.C_stand_delineation.tbk_qgis_processing_algorithm_toolsC import TBkProcessingAlgorithmToolC
 
@@ -362,7 +363,7 @@ class TBkStandDelineationAlgorithm(TBkProcessingAlgorithmToolC):
         }
 
         # Log configurations
-        log.info(f"TBk version: {__version__}")
+        log.info(format_tbk_version())
         log.info(f"Output path: {out_path}")
         log.info(f"VHM input path: {input_vhm_raster}")
         log.info(f"Coniferous input path: {coniferous_raster_file}")

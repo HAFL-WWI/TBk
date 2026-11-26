@@ -33,6 +33,8 @@ import os
 from qgis.core import QgsProcessingProvider
 from PyQt5.QtGui import *
 
+from tbk_qgis.tbk.general.tbk_version_info import format_short_version
+
 
 from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk import TBkAlgorithmMainWorkflow
 from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk_regionwise import TBkAlgorithmRegionwise
@@ -74,6 +76,11 @@ class TBkProvider(QgsProcessingProvider):
         Default constructor.
         """
         QgsProcessingProvider.__init__(self)
+        # version (+ commit) for the toolbox, computed once: name() is called often and the lookup may run git
+        try:
+            self._version_label = format_short_version()
+        except Exception:
+            self._version_label = 'unknown version'
 
     def unload(self):
         """
@@ -144,7 +151,7 @@ class TBkProvider(QgsProcessingProvider):
         This string should be short (e.g. "Lastools") and localised.
         """
         # return self.tr('TBk')
-        return self.tr('TBk [v0.5.0]')
+        return f'TBk [{self._version_label}]'  # version from metadata.txt, commit see tbk_version_info.py
 
     def icon(self):
         """
@@ -165,4 +172,4 @@ class TBkProvider(QgsProcessingProvider):
         (version 2.2.1)". This string should be localised. The default
         implementation returns the same string as name() [return self.name()].
         """
-        return 'TBk: Toolkit Bestandeskarte v0.5.0'
+        return f'TBk: Toolkit Bestandeskarte {self._version_label}'

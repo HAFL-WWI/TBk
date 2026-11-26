@@ -32,6 +32,7 @@ import shutil
 
 from qgis.core import (
     QgsProject,
+    QgsVectorLayer,
     QgsCoordinateReferenceSystem,
     QgsRectangle,
     QgsProcessingParameterFile,
@@ -41,7 +42,7 @@ from qgis.core import (
 
 from qgis.PyQt.QtCore import QCoreApplication
 
-from tbk_qgis.tbk.general.tbk_utilities import get_raster_metadata, SubprocessTimer
+from tbk_qgis.tbk.general.tbk_utilities import get_raster_metadata, SubprocessTimer, read_tbk_gpkg_metadata
 from tbk_qgis.tbk.tools.G_utility.tbk_qgis_processing_algorithm_toolsG import TBkProcessingAlgorithmToolG
 
 class TBkCreateProject(TBkProcessingAlgorithmToolG):
@@ -221,6 +222,22 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
         replace_layer("Nadelholzanteil (WMG) 10m", files["coniferous_raster"])
         replace_layer("Nadelholzanteil (WMG) 10m binär", files["coniferous_raster_for_classification"])
         replace_layer("Differenz hdom <> VHM 10m", files["diff_hdom_vhm"])
+
+        # --- Layer metadata (TBk version, parameters) from the stand map GeoPackage, see
+        # write_tbk_gpkg_metadata. The template stores its own (empty) metadata per layer, which would
+        # otherwise override the metadata in the GeoPackage.
+        timer.step("Copy layer metadata from TBk_Bestandeskarte.gpkg")
+        gpkg_metadata = {}
+        n_metadata_layers = 0
+        for lyr in project.mapLayers().values():
+            if not isinstance(lyr, QgsVectorLayer) or 'TBk_Bestandeskarte.gpkg' not in lyr.source():
+                continue
+            if lyr.source() not in gpkg_metadata:
+                gpkg_metadata[lyr.source()] = read_tbk_gpkg_metadata(lyr.source())
+            if gpkg_metadata[lyr.source()]:
+                lyr.setMetadata(gpkg_metadata[lyr.source()])
+                n_metadata_layers += 1
+        feedback.pushInfo(f"> Layer metadata copied to {n_metadata_layers} layer(s)")
 
         # --- Layout extent
         timer.step("Update layout extents")

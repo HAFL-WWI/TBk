@@ -16,6 +16,7 @@ from qgis.core import (QgsProcessingAlgorithm,
                        QgsProcessingException)
 from tbk_qgis.tbk.general.persistence_utility import read_dict_from_toml_file
 from tbk_qgis.tbk.general.tbk_utilities import dict_diff, ensure_dir
+from tbk_qgis.tbk.general.tbk_version_info import format_tbk_version, format_environment_lines
 
 
 class _TBkDynamicConsoleHandler(logging.StreamHandler):
@@ -82,6 +83,41 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         )
         self._add_advanced_parameter(parameter)
 
+    def prepareAlgorithm(self, parameters, context, feedback):
+        """
+        QGIS hook, called by QGIS before processAlgorithm() for every run of every TBk tool (also for
+        child algorithms). Reports the TBk version (plugin version + git commit, see tbk_version_info.py)
+        once per run in the UI and keeps a header (versions + input parameters) on the algorithm object,
+        which _configure_logging writes to the log file. Never fails the run.
+        Child algorithms skip this: their context is already marked by the run's _configure_logging.
+        The header is kept on self, not on the context: in QGIS Desktop the context reaching
+        prepareAlgorithm() can be a different Python wrapper than the one in processAlgorithm(), so
+        attributes set on it here are lost (found 2026-11-26; headless processing.run is not affected).
+        Not to be confused with prepare() below, which TBk tools call themselves to apply the config file.
+        """
+        try:
+            if getattr(context, '_tbk_run_log_path', None) is None and \
+                    getattr(context, '_tbk_version_line', None) is None:
+                self._tbk_version_line = format_tbk_version()
+                feedback.pushInfo(self._tbk_version_line)
+                self._store_run_header(parameters, context)
+        except Exception as e:
+            feedback.pushWarning(f'Could not determine the TBk version: {e}')
+        return True
+
+    def _get_version_line(self, context):
+        """The run's 'TBk version: ...' line (see prepareAlgorithm), for writing it into outputs."""
+        return getattr(self, '_tbk_version_line', None) or getattr(context, '_tbk_version_line', None) \
+            or format_tbk_version()
+
+    def _update_run_header(self, parameters, context):
+        """
+        Rebuilds the pending header with the effective parameters (after config file overrides), if this
+        algorithm started the run and the header has not been written to the log file yet.
+        """
+        if getattr(self, '_tbk_run_header', None) is not None:
+            self._store_run_header(parameters, context)
+
     def prepare(self, parameters, context, feedback):
         """
         todo
@@ -109,7 +145,29 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
                 feedback.pushInfo(f'{list(config_added.keys())}')
             except FileNotFoundError:
                 raise QgsProcessingException(f"The configuration file was not found at this location: {config_path}")
+
+        self._update_run_header(parameters, context)
         return True
+
+    def _store_run_header(self, parameters, context):
+        """
+        Builds the header for the log file (TBk version, QGIS/library versions, start time, input
+        parameters after config file overrides, like the QGIS Processing dialog shows it) and keeps it
+        on self. _configure_logging writes it to the log file once logging is configured.
+        """
+        try:
+            inputs = self.asMap(parameters, context)['inputs']  # layers resolved to their source paths
+        except Exception:
+            inputs = parameters
+        lines = ['==================== TBk processing run ====================',
+                 self._get_version_line(context),
+                 *format_environment_lines(),
+                 f"Algorithm started at: {datetime.now().isoformat(timespec='seconds')}",
+                 f"Algorithm '{self.displayName()}' starting...",
+                 'Input parameters (after config file overrides):']
+        lines += [f'  {key} = {inputs[key]!r}' for key in sorted(inputs)]
+        lines.append('============================================================')
+        self._tbk_run_header = '\n'.join(lines)
 
     @staticmethod
     def _get_result_dir(output_root):
@@ -152,8 +210,7 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         tmp_output_path = os.path.join(working_root, "tmp")
         return tmp_output_path
 
-    @staticmethod
-    def _configure_logging(output_folder_path, logfile_name, context=None):
+    def _configure_logging(self, output_folder_path, logfile_name, context=None):
         """
         Configure logging.
 
@@ -204,7 +261,7 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
             (h for h in logger.handlers if getattr(h, '_tbk_managed_file', False)), None)
         if existing_file_handler and \
                 os.path.abspath(existing_file_handler.baseFilename) == os.path.abspath(logfile_tmp_path):
-            TBkProcessingAlgorithm._stamp_run_log_path(context, logfile_tmp_path)
+            self._start_run_log(context, logfile_tmp_path)
             return  # already configured for this exact run
 
         # Starting a new run: drop any previously-attached TBk handlers (stale file path and/or
@@ -231,7 +288,25 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         console._tbk_managed_console = True
         logger.addHandler(console)
 
-        TBkProcessingAlgorithm._stamp_run_log_path(context, logfile_tmp_path)
+        self._start_run_log(context, logfile_tmp_path)
+
+    def _start_run_log(self, context, logfile_tmp_path):
+        """
+        This algorithm owns the run's log: anchor the log path on the context, mark the context with the
+        version line (so child algorithms neither repeat it in the UI nor need to look it up again) and
+        write the pending header (see prepareAlgorithm) as the first entry of the run.
+        """
+        self._stamp_run_log_path(context, logfile_tmp_path)
+        version_line = getattr(self, '_tbk_version_line', None)
+        if context is not None and version_line:
+            try:
+                context._tbk_version_line = version_line
+            except Exception:
+                pass  # see _stamp_run_log_path
+        run_header = getattr(self, '_tbk_run_header', None)
+        if run_header:
+            logging.getLogger('TBk').info(run_header)
+            self._tbk_run_header = None  # written once
 
     @staticmethod
     def _stamp_run_log_path(context, logfile_tmp_path):

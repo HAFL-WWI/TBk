@@ -45,10 +45,12 @@ _DEFAULT_CONFIG_PATH: str = os.path.join(os.path.dirname(tbk_qgis.__file__), 'co
 def write_dict_to_toml_file(dictionary: dict,
                             output_folder_path: str,
                             toml_template_path: str = _DEFAULT_CONFIG_PATH,
-                            file_name: str = _CONFIG_FILE_NAME) -> None:
+                            file_name: str = _CONFIG_FILE_NAME,
+                            header_comment: Optional[str] = None) -> None:
     """
         Write a dictionary to a TOML file.
         If a TOML file path is given, use it as template. Use otherwise the default toml file as template
+        header_comment: optional text written as '# ' comment lines at the top (e.g. the TBk version)
     """
     document = read_toml_file(toml_template_path)
 
@@ -66,6 +68,11 @@ def write_dict_to_toml_file(dictionary: dict,
 
     # Writing the file
     TomlIO.write_toml(document, file_path)
+
+    if header_comment:
+        content = Path(file_path).read_text()
+        comment = ''.join(f'# {line}\n' for line in header_comment.splitlines())
+        Path(file_path).write_text(comment + content)
 
 
 # It is assumed that all the used algorithm parameter are set in the toml config file

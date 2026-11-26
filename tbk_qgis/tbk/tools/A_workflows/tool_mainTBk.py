@@ -9,7 +9,7 @@ from datetime import timedelta
 
 from qgis._core import QgsProcessingParameterBoolean
 from qgis.core import QgsProcessingMultiStepFeedback
-from tbk_qgis.tbk.general.tbk_utilities import finalize_TBk
+from tbk_qgis.tbk.general.tbk_utilities import finalize_TBk, write_tbk_gpkg_metadata
 from tbk_qgis.tbk.general.persistence_utility import write_dict_to_toml_file
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_stand_delineation_algorithm import TBkStandDelineationAlgorithm
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_simplify_and_clean import TBkSimplifyAndCleanAlgorithm
@@ -127,7 +127,9 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         # which would otherwise silently overwrite this one with just that step's subset.
         try:
             write_dict_to_toml_file(self._extract_context_params(parameters, context).__dict__, bk_process_dir,
-                                    file_name="workflow_input_config.txt")
+                                    file_name="workflow_input_config.txt",
+                                    header_comment=f"Written by '{self.displayName()}', "
+                                                   f"{self._get_version_line(context)}")
         except Exception:
             feedback.pushWarning('The TOML file was not written in the output folder because an error occurred')
 
@@ -430,6 +432,19 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         if feedback.isCanceled():
             return {}
 
+        # --- Finalize: normalize field schema, calculate PH_STRUCTURE, recalculate area_m2
+        # (before the project is created, so Create TBk Project can copy the stand map's metadata)
+
+        finalize_TBk(outputs['TbkPostprocessCleanup']['OUTPUT'], parameters['final_stand_map'],
+                    context=context, feedback=feedback)
+        write_tbk_gpkg_metadata(parameters['final_stand_map'], self._get_version_line(context), self.displayName(),
+                                os.path.join(bk_process_dir, 'workflow_input_config.txt'), feedback)
+        main_results['TBk_Bestandeskarte'] = parameters['final_stand_map']
+
+        feedback.setCurrentStep(10)
+        if feedback.isCanceled():
+            return {}
+
         # --- TBk create QGIS Project (.qgz)
 
         wf_log("-> TBk create QGIS Project (.qgz)")
@@ -446,16 +461,6 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         outputs['CreateProject'] = processing.run(TBkCreateProject(), alg_params, context=context,
                               feedback=feedback, is_child_algorithm=True)
         wf_log(f"<- TBk create QGIS Project (.qgz) done ({str(timedelta(seconds=round(time.time() - step_start)))})")
-
-        feedback.setCurrentStep(10)
-        if feedback.isCanceled():
-            return {}
-
-        # --- Finalize: normalize field schema, calculate PH_STRUCTURE, recalculate area_m2
-
-        finalize_TBk(outputs['TbkPostprocessCleanup']['OUTPUT'], parameters['final_stand_map'],
-                    context=context, feedback=feedback)
-        main_results['TBk_Bestandeskarte'] = parameters['final_stand_map']
 
         feedback.setCurrentStep(11)
         if feedback.isCanceled():

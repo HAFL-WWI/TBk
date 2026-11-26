@@ -384,3 +384,64 @@ def finalize_TBk(input_layer, output_layer, context=None, feedback=None):
         'FIELD_NAME': 'area_m2', 'FIELD_TYPE': 1, 'FIELD_LENGTH': 0, 'FIELD_PRECISION': 0,
         'FORMULA': '$area',
         'OUTPUT': output_layer}, context=context, feedback=feedback, is_child_algorithm=True)
+
+
+def read_tbk_gpkg_metadata(gpkg_path, layer_name=None):
+    """
+    QGIS layer metadata (QgsLayerMetadata) stored in a GeoPackage by write_tbk_gpkg_metadata, or None.
+    Reads the gpkg_metadata table directly with sqlite3 instead of opening the layer: within the same
+    QGIS session the OGR connection pool may still serve the file as it was before the metadata was written.
+    """
+    import sqlite3
+    from qgis.PyQt.QtXml import QDomDocument
+    gpkg_path = gpkg_path.split('|')[0]
+    layer_name = layer_name or os.path.splitext(os.path.basename(gpkg_path))[0]
+    try:
+        connection = sqlite3.connect(f'file:{gpkg_path}?mode=ro', uri=True)
+        try:
+            row = connection.execute(
+                "SELECT m.metadata FROM gpkg_metadata m JOIN gpkg_metadata_reference r ON r.md_file_id = m.id "
+                "WHERE m.md_standard_uri = 'http://mrcc.com/qgis.dtd' AND r.table_name = ? "
+                "ORDER BY m.id DESC LIMIT 1", (layer_name,)).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None  # e.g. no gpkg_metadata table (no metadata written)
+    if not row:
+        return None
+    document = QDomDocument()
+    document.setContent(row[0])
+    metadata = QgsLayerMetadata()
+    metadata.readMetadataXml(document.documentElement())
+    return metadata
+
+
+def write_tbk_gpkg_metadata(gpkg_path, version_line, algorithm_name, config_file_path=None, feedback=None):
+    """
+    Write reproduction info into the layer metadata of a TBk GeoPackage (QGIS layer metadata, stored in the
+    gpkg_metadata table): TBk version + commit, QGIS/GDAL versions and the full content of the run's
+    workflow_input_config.txt. QGIS shows it under Layer Properties > Metadata / Information, ogrinfo also
+    lists it. Assumes one layer named like the file (as finalize_TBk writes it). Never fails the run.
+    """
+    from tbk_qgis.tbk.general.tbk_version_info import format_environment_lines
+    try:
+        layer_name = os.path.splitext(os.path.basename(gpkg_path))[0]
+        uri = f'{gpkg_path}|layername={layer_name}'
+        created = time.strftime('%Y-%m-%d %H:%M')
+        abstract = [f"TBk stand map created {created} with '{algorithm_name}'.", version_line,
+                    *format_environment_lines()]
+        if config_file_path and os.path.isfile(config_file_path):
+            with open(config_file_path) as f:  # same (default) encoding as persistence_utility writes it
+                abstract += ['', f'Parameters used (content of {os.path.basename(config_file_path)}, '
+                                 'can be used as config_file to rerun):', '', f.read()]
+        metadata = read_tbk_gpkg_metadata(gpkg_path, layer_name) or QgsLayerMetadata()
+        metadata.setTitle(f'TBk Bestandeskarte ({layer_name})')
+        metadata.setAbstract('\n'.join(abstract))
+        metadata.setHistory(metadata.history() + [f"{created}: '{algorithm_name}', {version_line}"])
+        metadata.setKeywords({'TBk': ['TBk', 'Bestandeskarte', 'forest stand map']})
+        ok, error = QgsProviderRegistry.instance().saveLayerMetadata('ogr', uri, metadata)
+        if not ok:
+            raise RuntimeError(error)
+    except Exception as e:
+        if feedback:
+            feedback.pushWarning(f'Could not write TBk metadata to {gpkg_path}: {e}')
