@@ -511,7 +511,7 @@ class TBkPostprocessLocalDensity(QgsProcessingAlgorithm):
                 param = {'input': dg, 'selection': dg, 'method': 0, 'size': i["size"], 'gauss': None, 'quantile': '',
                          '-c': True, '-a': False, 'weight': '', 'output': 'TEMPORARY_OUTPUT', 'GRASS_REGION_PARAMETER': None,
                          'GRASS_REGION_CELLSIZE_PARAMETER': 0, 'GRASS_RASTER_FORMAT_OPT': '', 'GRASS_RASTER_FORMAT_META': ''}
-                algoOutput = processing.run("grass7:r.neighbors", param)
+                algoOutput = run_grass_algorithm("r.neighbors", param)
                 focal_dg_layers[str(i["size"])] = QgsRasterLayer(algoOutput["output"])
         # check
         # for i in focal_dg_layers:

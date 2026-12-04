@@ -167,7 +167,7 @@ class ClassificationHelper:
                  'GRASS_REGION_CELLSIZE_PARAMETER': 0, 'GRASS_SNAP_TOLERANCE_PARAMETER': -1,
                  'GRASS_MIN_AREA_PARAMETER': 0.0001, 'GRASS_OUTPUT_TYPE_PARAMETER': 0, 'GRASS_VECTOR_DSCO': '',
                  'GRASS_VECTOR_LCO': '', 'GRASS_VECTOR_EXPORT_NOCAT': False}
-        algoOutput = processing.run("grass7:v.rast.stats", param)
+        algoOutput = run_grass_algorithm("v.rast.stats", param)
 
         statLayer = QgsVectorLayer(vectorfile_path_stat_path, 'stats', 'ogr')
         stats = {}

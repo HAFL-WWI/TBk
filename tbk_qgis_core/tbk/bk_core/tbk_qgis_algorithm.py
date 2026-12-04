@@ -71,7 +71,7 @@ from .clip_to_perimeter import *
 from .calculate_dg import *
 from .add_coniferous_proportion import *
 from .attributes_default import *
-from tbk_qgis_core.tbk.utility.tbk_utilities import dict_diff
+from tbk_qgis_core.tbk.utility.tbk_utilities import dict_diff, find_grass_algorithm, grass_missing_message
 from tbk_qgis_core.tbk.utility.qgis_processing_utility import configure_run_logging, remove_run_logging
 from tbk_qgis_core.tbk.utility.tbk_version_info import format_tbk_version, format_environment_lines
 from tbk_qgis_core.tbk.utility.persistence_utility import (read_dict_from_toml_file,
@@ -393,6 +393,11 @@ class TBkAlgorithm(QgsProcessingAlgorithm):
         """
 
         # ------- INIT Algorithm -------#
+
+        # stop right away without GRASS instead of in the middle of the run (ported from dev/modularized 5d74581)
+        for alg in ("v.rast.stats", "v.generalize"):
+            if find_grass_algorithm(alg) is None:
+                raise QgsProcessingException(grass_missing_message(alg))
 
         # settings_path = QgsApplication.qgisSettingsDirPath()
         # tbk_tool_path = os.path.join(settings_path,"python/plugins/tbk_qgis_core")

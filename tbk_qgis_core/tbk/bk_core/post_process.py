@@ -143,7 +143,7 @@ def post_process(working_root, tmp_output_folder, min_area, simplification_toler
              '-t': False, '-l': True, 'output': tmp_simplified_path, 'error': tmp_simplified_error_path,
              'GRASS_REGION_PARAMETER': None, 'GRASS_SNAP_TOLERANCE_PARAMETER': -1, 'GRASS_MIN_AREA_PARAMETER': 0.0001,
              'GRASS_OUTPUT_TYPE_PARAMETER': 0, 'GRASS_VECTOR_DSCO': '', 'GRASS_VECTOR_LCO': ''}
-    algoOutput = processing.run("grass7:v.generalize", param)
+    algoOutput = run_grass_algorithm("v.generalize", param)
 
     tmp_simplified_layer = QgsVectorLayer(tmp_simplified_path, "stand_boundaries_reduced", "ogr")
 

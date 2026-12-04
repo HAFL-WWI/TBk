@@ -43,6 +43,77 @@ from osgeo import gdal
 from osgeo import osr
 
 
+def find_grass_algorithm(alg):
+    """
+    Returns the registered id of a GRASS algorithm given by its short name (e.g. "v.generalize"),
+    trying both the "grass" and "grass7" provider ids QGIS has used across versions (GRASS 8 vs.
+    GRASS 7) - only one is ever registered on a given install. None if GRASS is not available.
+    Ported from dev/modularized (1c43ff4, 5d74581).
+    """
+    registry = QgsApplication.processingRegistry()
+    for provider_id in ("grass", "grass7"):
+        alg_id = f"{provider_id}:{alg}"
+        if registry.algorithmById(alg_id):
+            return alg_id
+    return None
+
+
+def grass_missing_message(alg):
+    """User-facing message for a missing GRASS algorithm (see find_grass_algorithm)."""
+    return (f"GRASS algorithm '{alg}' not found under either the 'grass' or 'grass7' provider. "
+            f"TBk needs GRASS and the 'GRASS Provider' plugin: check that it is installed and enabled "
+            f"(Plugins > Manage and Install Plugins > Installed). On macOS, the QGIS installer may "
+            f"come without GRASS and it may need to be installed separately.")
+
+
+# GRASS provider options (Settings > Options > Processing > Providers > GRASS) that link inputs
+# via v.external/r.external instead of importing them with v.in.ogr/r.in.gdal. Off by default;
+# the provider itself calls them buggy and notes that some algorithms need a real import.
+# Why TBk switches them off: v.in.ogr builds a clean topology in which two neighbouring stands
+# share one boundary line. v.external skips that, so each stand keeps its own copy of the shared
+# boundary; v.generalize then refuses every simplification ("would damage topology") and the stand
+# map stays unsimplified without any error (seen on macOS 2026-12, reproduced on Windows).
+_GRASS_EXTERNAL_SETTINGS = ("GRASS_USE_VEXTERNAL", "GRASS_USE_REXTERNAL")
+
+
+def run_grass_algorithm(alg, params, **kwargs):
+    """
+    Runs a GRASS processing algorithm by its short name (e.g. "v.generalize"), see
+    find_grass_algorithm.
+
+    If the user enabled the GRASS provider options "use v.external" / "use r.external",
+    they are switched off for this call and restored afterwards (the setting is saved to the
+    QGIS settings right away: if QGIS crashes during the call, it stays off, which is the
+    QGIS default).
+
+    :param alg: GRASS algorithm short name, without the provider prefix (e.g. "v.generalize")
+    :param params: algorithm parameters, as passed to processing.run()
+    """
+    import processing
+    from processing.core.ProcessingConfig import ProcessingConfig
+    alg_id = find_grass_algorithm(alg)
+    if alg_id is None:
+        raise QgsProcessingException(grass_missing_message(alg))
+
+    enabled = [key for key in _GRASS_EXTERNAL_SETTINGS if ProcessingConfig.getSetting(key)]
+    if enabled:
+        msg = (f"GRASS provider option(s) {', '.join(enabled)} enabled ('use v.external/r.external' "
+               f"in the GRASS provider settings). These skip the clean GRASS import, and v.generalize "
+               f"then leaves the stand boundaries unsimplified. TBk switches them off for {alg} and "
+               f"restores them afterwards.")
+        feedback = kwargs.get('feedback')
+        if feedback is not None:
+            feedback.pushWarning(msg)
+        logging.getLogger('TBk').warning(msg)
+    try:
+        for key in enabled:
+            ProcessingConfig.setSettingValue(key, False)
+        return processing.run(alg_id, params, **kwargs)
+    finally:
+        for key in enabled:
+            ProcessingConfig.setSettingValue(key, True)
+
+
 def ensure_dir(path):
     """Function to ensure that a directory exists
     (creates directory if non existent)
