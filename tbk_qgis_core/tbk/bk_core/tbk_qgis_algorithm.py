@@ -47,8 +47,6 @@ import logging, logging.handlers
 import sys
 import platform
 
-python_exe = "python3.exe" if platform.system() == "Windows" else "python3"
-
 from qgis.PyQt.QtCore import QCoreApplication
 from qgis.core import (QgsProcessing,
                        QgsFeatureSink,
@@ -791,44 +789,16 @@ class TBkAlgorithm(QgsProcessingAlgorithm):
         # os.system("\"" + arcgis_python + "\" " + tbk_tool_path + "\\post_processing_arcpy\\create_mxd.py" +
         #           " " + working_root + " " + tbk_tool_path + " " + working_root + " " + vhm_10m + " " + vhm_150cm)
 
-        # Run Script in separate process, since otherwise the current project would be unloaded
-        # make sure the called python environment has all necessary modules on PYTHONPATH
-        qgisPath = QgsApplication.prefixPath()
-        qgisPythonPath = os.path.join(qgisPath, "python")
-        if "PYTHONPATH" in os.environ:
-            # append to PYTHONPATH
-            os.environ["PYTHONPATH"] = qgisPythonPath + os.pathsep + os.environ["PYTHONPATH"]
-        else:
-            # create PYTHONPATH
-            os.environ["PYTHONPATH"] = qgisPythonPath
-
-        # construct a python call command with all necessary paramters and call
-        script_path = os.path.join(tbk_tool_path, "create_project.py")
-        if platform.system() == "Windows":
-            log.info("Using Windows paths")
-            command = "python3.exe \"" + script_path.replace("\\", "/") + "\" \"" \
-                      + working_root.replace("\\", "/") + "\" \"" \
-                      + tmp_output_folder.replace("\\", "/") + "\" \"" \
-                      + tbk_result_dir.replace("\\", "/") + "\" \"" \
-                      + tbk_tool_path.replace("\\", "/") + "\" \"" \
-                      + vhm_10m + "\" \"" \
-                      + vhm_150cm + "\" \"" \
-                      + coniferous_raster + "\" \"" \
-                      + str(del_tmp) + "\""
-        else:
-            log.info("Using Unix (Linux/Mac OS) paths")
-            command = python_exe + " \"" + script_path + "\" \"" \
-                      + working_root + "\" \"" \
-                      + tmp_output_folder + "\" \"" \
-                      + tbk_result_dir + "\" \"" \
-                      + tbk_tool_path + "\" \"" \
-                      + vhm_10m + "\" \"" \
-                      + vhm_150cm + "\" \"" \
-                      + coniferous_raster + "\" \"" \
-                      + str(del_tmp) + "\""
-
-        log.info(command)
-        os.system(command)
+        # Runs in this process on its own QgsProject (see create_project). It used to run as a separate
+        # "python3 create_project.py" process, which found no QGIS Python on macOS (no TBk_Project.qgz,
+        # no error). The stand map is complete at this point, so a failure here only warns.
+        try:
+            from .create_project import create_project
+            create_project(working_root, tmp_output_folder, tbk_result_dir, tbk_tool_path, vhm_10m, vhm_150cm,
+                           coniferous_raster, del_tmp)
+        except Exception as error:
+            log.exception(f"TBk_Project.qgz could not be created: {error}")
+            feedback.reportError(f"TBk_Project.qgz could not be created: {error}", fatalError=False)
 
         # if del_tmp:
         #     output_tmp_folder = os.path.join(working_root,"tmp")
