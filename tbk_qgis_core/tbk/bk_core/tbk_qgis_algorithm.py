@@ -72,7 +72,8 @@ from .calculate_dg import *
 from .add_coniferous_proportion import *
 from .attributes_default import *
 from tbk_qgis_core.tbk.utility.tbk_utilities import dict_diff
-from tbk_qgis_core.tbk.utility.qgis_processing_utility import QgisHandler
+from tbk_qgis_core.tbk.utility.qgis_processing_utility import configure_run_logging, remove_run_logging
+from tbk_qgis_core.tbk.utility.tbk_version_info import format_tbk_version, format_environment_lines
 from tbk_qgis_core.tbk.utility.persistence_utility import (read_dict_from_toml_file,
                                                       write_dict_to_toml_file)
 
@@ -351,6 +352,43 @@ class TBkAlgorithm(QgsProcessingAlgorithm):
 
     def processAlgorithm(self, parameters, context, feedback):
         """
+        Runs Generate BK (_process_generate_bk) and removes this run's log handlers afterwards, also
+        on errors: a QgisHandler left on the root logger would keep the feedback object of a finished
+        run, which QGIS has already deleted.
+        """
+        try:
+            return self._process_generate_bk(parameters, context, feedback)
+        finally:
+            remove_run_logging()
+
+    def _run_header(self, parameters, context, feedback):
+        """
+        Reports the TBk version (plugin version + git commit, see tbk_version_info.py) in the UI and
+        returns the header for the log file: versions, start time and input parameters (after config
+        file overrides). Ported from dev/modularized 4403b47. Never fails the run.
+        """
+        try:
+            version_line = format_tbk_version()
+            feedback.pushInfo(version_line)
+            try:
+                inputs = self.asMap(parameters, context)['inputs']  # layers resolved to their source paths
+            except Exception:
+                inputs = parameters
+            lines = ['==================== TBk processing run ====================',
+                     version_line,
+                     *format_environment_lines(),
+                     f"Algorithm started at: {datetime.now().isoformat(timespec='seconds')}",
+                     f"Algorithm '{self.displayName()}' starting...",
+                     'Input parameters (after config file overrides):']
+            lines += [f'  {key} = {inputs[key]!r}' for key in sorted(inputs)]
+            lines.append('============================================================')
+            return '\n'.join(lines)
+        except Exception as e:
+            feedback.pushWarning(f'Could not determine the TBk version: {e}')
+            return None
+
+    def _process_generate_bk(self, parameters, context, feedback):
+        """
         Here is where the processing itself takes place.
         """
 
@@ -506,32 +544,9 @@ class TBkAlgorithm(QgsProcessingAlgorithm):
         # create tmp folder and all intermediate folders
         ensure_dir(tmp_output_folder)
 
-        # --- configure logging
+        # --- configure logging (per run, removed again in processAlgorithm)
         logfile_tmp_path = os.path.join(working_root, logfile_name)
-
-        # set up logging to file
-        logging.basicConfig(
-            filename=logfile_tmp_path,
-            level=logging.DEBUG,
-            format='[%(asctime)s] {%(pathname)s:%(lineno)d} %(levelname)s - %(message)s',
-            # format="%(asctime)s; %(processName)s; %(levelname)s; %(name)s; %(message)s",
-            datefmt='%H:%M:%S'
-        )
-
-        # set up logging to console
-        console = logging.StreamHandler()
-        console.setLevel(logging.DEBUG)
-        # set a format which is simpler for console use
-        formatter = logging.Formatter('%(name)-12s: %(levelname)-8s %(message)s')
-        console.setFormatter(formatter)
-        # add the handler to the root logger
-        logging.getLogger('').addHandler(console)
-
-        # set up logging to QGIS feedback
-        qgis_console = QgisHandler(feedback)
-        qgis_console.setLevel(logging.DEBUG)
-        # add the handler to the root logger
-        logging.getLogger('').addHandler(qgis_console)
+        configure_run_logging(logfile_tmp_path, feedback, self._run_header(parameters, context, feedback))
 
         # logger = logging.getLogger(__name__)
         # logging.basicConfig(

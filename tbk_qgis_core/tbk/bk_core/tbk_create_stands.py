@@ -36,9 +36,6 @@ from datetime import datetime
 import os
 import sys
 
-# TBk version, update this string manually
-version = "0.9"
-
 
 def run_stand_classification(workingRoot,
                              tmp_output_folder,
@@ -107,7 +104,6 @@ def run_stand_classification(workingRoot,
     outputHdomPath = os.path.join(out_path, outputRasterFileHdom)
 
     # Logging the configurations
-    logging.info('TBk version: %s' % version)
     logging.info('Output path: %s' % out_path)
     logging.info('VHM path: %s' % inputRasterFile)
 
