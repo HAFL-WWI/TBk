@@ -55,6 +55,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
 
     OUTPUT = "OUTPUT"
 
+    REQUIRED_GRASS_ALGORITHMS = ("r.neighbors",)
+
     # Use forest mixture degree / coniferous raster to calculate density zone mean?
     MG_USE = "mg_use"
 

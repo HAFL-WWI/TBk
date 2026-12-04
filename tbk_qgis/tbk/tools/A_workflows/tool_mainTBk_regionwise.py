@@ -40,6 +40,8 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
     """
     todo
     """
+    REQUIRED_GRASS_ALGORITHMS = ("v.generalize",)
+
     # array containing the algorithms to use
     algorithms = [
         TBkStandDelineationAlgorithm(),

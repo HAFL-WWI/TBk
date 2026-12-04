@@ -59,6 +59,8 @@ class TBkSimplifyAndCleanAlgorithm(TBkProcessingAlgorithmToolC):
     # Delete temporary files and fields
     DEL_TMP = "del_tmp"
 
+    REQUIRED_GRASS_ALGORITHMS = ("v.generalize",)
+
     # Input stand map to simplify
     INPUT_TO_SIMPLIFY = "input_to_simplify"
     # H_max Input layer

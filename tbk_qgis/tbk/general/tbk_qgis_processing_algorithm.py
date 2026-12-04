@@ -15,7 +15,7 @@ from qgis.core import (QgsProcessingAlgorithm,
                        QgsProcessingParameterString,
                        QgsProcessingException)
 from tbk_qgis.tbk.general.persistence_utility import read_dict_from_toml_file
-from tbk_qgis.tbk.general.tbk_utilities import dict_diff, ensure_dir
+from tbk_qgis.tbk.general.tbk_utilities import dict_diff, ensure_dir, find_grass_algorithm, grass_missing_message
 from tbk_qgis.tbk.general.tbk_version_info import format_tbk_version, format_environment_lines
 
 
@@ -75,6 +75,10 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
     GDAL_CREATE_OPTIONS = 'gdal_create_options'
     _GDAL_CREATE_OPTIONS_DEFAULT = 'COMPRESS=DEFLATE|PREDICTOR=2|ZLEVEL=9'
 
+    # GRASS algorithms (short names) a tool always needs; checked in prepareAlgorithm() so a run
+    # without GRASS stops right away instead of in the middle of the workflow
+    REQUIRED_GRASS_ALGORITHMS = ()
+
     def _add_gdal_create_options_parameter(self):
         parameter = QgsProcessingParameterString(
             self.GDAL_CREATE_OPTIONS,
@@ -88,7 +92,8 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         QGIS hook, called by QGIS before processAlgorithm() for every run of every TBk tool (also for
         child algorithms). Reports the TBk version (plugin version + git commit, see tbk_version_info.py)
         once per run in the UI and keeps a header (versions + input parameters) on the algorithm object,
-        which _configure_logging writes to the log file. Never fails the run.
+        which _configure_logging writes to the log file. The version report never fails the run; a
+        missing GRASS algorithm from REQUIRED_GRASS_ALGORITHMS does.
         Child algorithms skip this: their context is already marked by the run's _configure_logging.
         The header is kept on self, not on the context: in QGIS Desktop the context reaching
         prepareAlgorithm() can be a different Python wrapper than the one in processAlgorithm(), so
@@ -103,6 +108,9 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
                 self._store_run_header(parameters, context)
         except Exception as e:
             feedback.pushWarning(f'Could not determine the TBk version: {e}')
+        for alg in self.REQUIRED_GRASS_ALGORITHMS:
+            if find_grass_algorithm(alg) is None:
+                raise QgsProcessingException(grass_missing_message(alg))
         return True
 
     def _get_version_line(self, context):

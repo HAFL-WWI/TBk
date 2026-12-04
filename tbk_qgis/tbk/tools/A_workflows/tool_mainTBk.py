@@ -36,6 +36,8 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
     # overrides into `parameters` before processAlgorithm() runs
     CONFIG_FILE = "config_file"
 
+    REQUIRED_GRASS_ALGORITHMS = ("v.generalize",)
+
     # array containing the algorithms to use
     algorithms = [
         TBkStandDelineationAlgorithm(),
