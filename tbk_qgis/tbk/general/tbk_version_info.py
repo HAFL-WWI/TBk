@@ -70,6 +70,11 @@ def read_plugin_version(plugin_dir=PLUGIN_DIR):
 
 def read_git_info(plugin_dir=PLUGIN_DIR):
     """Commit info from a live git working tree, or None if the plugin folder is not in a git repo."""
+    # Only call git in a developer setup (.git in the plugin folder or its parent). Installed plugins
+    # (zip) have none, and on macOS without the Command Line Tools /usr/bin/git is only a stub that
+    # pops up an "install developer tools" dialog when called.
+    if not any(os.path.exists(os.path.join(d, '.git')) for d in (plugin_dir, os.path.dirname(plugin_dir))):
+        return None
     commit = _run_git(plugin_dir, 'rev-parse', '--short=10', 'HEAD')
     if not commit:
         return _read_git_head_without_git(plugin_dir)
