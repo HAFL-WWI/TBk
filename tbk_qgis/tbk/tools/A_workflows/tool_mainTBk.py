@@ -86,6 +86,12 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
                                                   defaultValue=False)
         self.addParameter(parameter)
 
+        parameter = QgsProcessingParameterBoolean('calc_hdom_diff',
+                                                  "Calculate hdom/VHM difference raster (diff_hdom_vhm) and "
+                                                  "VHM 10m label points",
+                                                  defaultValue=True)
+        self._add_advanced_parameter(parameter)
+
     def processAlgorithm(self, parameters, context, feedback):
         """
         Here is where the processing itself takes place.
@@ -417,18 +423,22 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
         # --- TBk postprocess Hdom diff
 
-        wf_log("-> TBk postprocess Hdom diff")
-        step_start = time.time()
+        # (.get: scripts/config files from before this parameter existed)
+        if parameters.get('calc_hdom_diff', True):
+            wf_log("-> TBk postprocess Hdom diff")
+            step_start = time.time()
 
-        alg_params = {
-            'tbk_bestandesgrenzen': outputs['TbkPostprocessCleanup']['OUTPUT'],
-            'vhm_10m': parameters['vhm_10m'],
-            'diff_hdom_vhm': os.path.join(bk_process_dir, "diff_hdom_vhm.tif"),
-            'vhm_10m_points': os.path.splitext(parameters['vhm_10m'])[0] + "_points.gpkg",
-        }
-        outputs['PostprocessHdomDiff'] = processing.run(TBkPostprocessHdomDiff(), alg_params, context=context,
-                              feedback=feedback, is_child_algorithm=True)
-        wf_log(f"<- TBk postprocess Hdom diff done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+            alg_params = {
+                'tbk_bestandesgrenzen': outputs['TbkPostprocessCleanup']['OUTPUT'],
+                'vhm_10m': parameters['vhm_10m'],
+                'diff_hdom_vhm': os.path.join(bk_process_dir, "diff_hdom_vhm.tif"),
+                'vhm_10m_points': os.path.splitext(parameters['vhm_10m'])[0] + "_points.gpkg",
+            }
+            outputs['PostprocessHdomDiff'] = processing.run(TBkPostprocessHdomDiff(), alg_params, context=context,
+                                  feedback=feedback, is_child_algorithm=True)
+            wf_log(f"<- TBk postprocess Hdom diff done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+        else:
+            wf_log("Skipped TBk postprocess Hdom diff (calc_hdom_diff = False)")
 
         feedback.setCurrentStep(9)
         if feedback.isCanceled():

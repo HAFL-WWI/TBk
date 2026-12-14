@@ -95,6 +95,12 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                                                   defaultValue=True)
         self._add_advanced_parameter(parameter)
 
+        parameter = QgsProcessingParameterBoolean('calc_hdom_diff',
+                                                  "Calculate hdom/VHM difference raster (diff_hdom_vhm) and "
+                                                  "VHM 10m label points",
+                                                  defaultValue=True)
+        self._add_advanced_parameter(parameter)
+
         parameter = QgsProcessingParameterBoolean('simplify_small_regions',
                                                   "Simplify processing for small regions (skip stand delineation "
                                                   "for regions below 'thresh_small_region' and attribute the "
@@ -292,6 +298,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # per-region stands with DG/NH and region root dirs (for the DG layer mosaic)
         regions_stands_dg_nh = []
         region_root_dirs = []
+        regions_diff_hdom_vhm = []
 
         print(f"Sorting with region attribute")
         log.info(f"Sorting with region attribute")
@@ -303,7 +310,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # number of total_processing_steps is number of regions + merging (1)
         # + DG mosaic (1) + processing steps (see alg loop after merging) + local densities (2, because it's long)
         # + last step (so that the second to last step doesn't already show 100%)
-        total_processing_steps = len(features_sorted) + 1 + 1 + 2 + 2 + 1
+        total_processing_steps = len(features_sorted) + 1 + 1 + 1 + 2 + 1
         feedback = QgsProcessingMultiStepFeedback(total_processing_steps, feedback)
         processing_step = 0
 
@@ -596,6 +603,37 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             else:
                 region_log(f"Skipped coniferous proportion, file already exists (overwrite = False)")
 
+            # --- hdom/VHM difference raster per region (on a VRT window of vhm_10m: same grid as the
+            # full raster, label points go to regions/<R>/base_data_preprocessed instead of a
+            # CH-wide cache next to vhm_10m), masked to the region perimeter for the mosaic
+            if parameters.get('calc_hdom_diff', True):
+                region_diff = os.path.join(region_bk_process_dir, "diff_hdom_vhm.tif")
+                region_diff_perimeter = os.path.join(region_root_dir, "diff_hdom_vhm_perimeter.tif")
+                if overwrite or not _step_output_done(region_diff_perimeter):
+                    region_step("-> hdom diff")
+                    step_start = time.time()
+                    bb = region_geom.boundingBox()
+                    vhm_10m_window = raster_window_vrt(
+                        params.vhm_10m, (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
+                        os.path.join(region_base_data_dir, 'VHM_10m_window.vrt'), buffer=20)
+                    if vhm_10m_window:
+                        if os.path.exists(region_diff):  # TBkPostprocessHdomDiff skips existing outputs
+                            gdal.GetDriverByName('GTiff').Delete(region_diff)
+                        processing.run(TBkPostprocessHdomDiff(), {
+                            'tbk_bestandesgrenzen': parameters_region["output_stand_map_clean"],
+                            'vhm_10m': vhm_10m_window,
+                            'diff_hdom_vhm': region_diff,
+                            'vhm_10m_points': os.path.splitext(vhm_10m_window)[0] + "_points.gpkg",
+                        }, context=context, feedback=feedback, is_child_algorithm=True)
+                        _mask_raster_to_perimeter(region_diff, output_vector, region_diff_perimeter,
+                                                  DIFF_NODATA, gdal.GDT_Int16)
+                        _mark_step_output_done(region_diff_perimeter)
+                    region_step(f"<- hdom diff done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+                else:
+                    region_log(f"Skipped hdom diff, file already exists (overwrite = False)")
+                if os.path.exists(region_diff_perimeter):
+                    regions_diff_hdom_vhm.append(region_diff_perimeter)
+
             # --- Collect regions and ID/name
             regions_stand_map.append(parameters_region["output_stand_map_clean"])
             regions_stands_dg_nh.append(parameters_region['stands_dg_nh'])
@@ -748,6 +786,16 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 _mark_step_output_done(dg_mosaic)
                 wf_log(f"<- mosaic {dg_file} done ({str(timedelta(seconds=round(time.time() - step_start)))})")
 
+        # --- Mosaic the per-region hdom/VHM difference rasters (bk_process/diff_hdom_vhm.tif, where
+        # TBkCreateProject expects it)
+        diff_mosaic = os.path.join(bk_process_dir, "diff_hdom_vhm.tif")
+        if parameters.get('calc_hdom_diff', True) and regions_diff_hdom_vhm and (overwrite or not _step_output_done(diff_mosaic)):
+            wf_log("-> mosaic diff_hdom_vhm.tif")
+            step_start = time.time()
+            _mosaic_dg_layer(regions_diff_hdom_vhm, diff_mosaic, bk_process_dir, nodata=DIFF_NODATA)
+            _mark_step_output_done(diff_mosaic)
+            wf_log(f"<- mosaic diff_hdom_vhm.tif done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+
         # *************************************** #
         # ---   ***  TBk Attributierung    *** ---#
         # *************************************** #
@@ -765,10 +813,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         parameters['stands_dg_nh_vegZone'] = os.path.join(parameters["working_dir"],
                                                           "stands_dg_nh_vegZone.gpkg")  # out add_attributes
 
-        parameters['tbk_bestandesgrenzen'] = parameters['stands_dg_nh_vegZone']  # in diff_hdom_vhm
-        parameters['diff_hdom_vhm'] = os.path.join(parameters["working_dir"], "diff_hdom_vhm.tif")  # out diff_hdom_vhm
-        # construct points filename vhm_10m_points.gpkg from vhm_10m.tif
-        parameters['vhm_10m_points'] = os.path.splitext(params.vhm_10m)[0] + "_points.gpkg"  # out diff_hdom_vhm
+        # (hdom diff ran per region, see region loop; mosaic in working_dir/diff_hdom_vhm.tif)
 
         parameters['final_stand_map'] = os.path.join(parameters["result_dir"],
                                                      'TBk_Bestandeskarte.gpkg')  # out finalize
@@ -777,7 +822,6 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # --- run remaining algorithms (skip if output exists and overwrite = False)
         attribution_algs_and_outputs = [
             (TBkAppendStandAttributesAlgorithm(), parameters['stands_dg_nh_vegZone']),
-            (TBkPostprocessHdomDiff(), parameters['diff_hdom_vhm']),
             # TBkCreateProject runs after finalize (below), so it can copy the stand map's metadata
             # cleanup tool is not included as the region maps are already cleaned up
         ]
@@ -1033,6 +1077,9 @@ DG_NODATA = 255
 DG_CREATE_OPTIONS = ['TILED=YES', 'COMPRESS=DEFLATE', 'PREDICTOR=2', 'BIGTIFF=IF_SAFER', 'NUM_THREADS=ALL_CPUS']
 
 
+DIFF_NODATA = -32768  # diff_hdom_vhm (Int16)
+
+
 def _mask_dg_layers_to_perimeter(dg_dir, perimeter_gpkg, out_dir):
     """
     Copy the region's DG layers to out_dir, keeping only pixels whose center lies inside the
@@ -1040,27 +1087,35 @@ def _mask_dg_layers_to_perimeter(dg_dir, perimeter_gpkg, out_dir):
     """
     os.makedirs(out_dir, exist_ok=True)
     for dg_file in DG_LAYER_FILES:
-        src = os.path.join(dg_dir, dg_file)
-        ds = gdal.Open(src)
-        gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
-        ds = None
-        bounds = (gt[0], gt[3] + ysize * gt[5], gt[0] + xsize * gt[1], gt[3])
-        out = gdal.Warp(os.path.join(out_dir, dg_file), src, format='GTiff',
-                        cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
-                        outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
-                        dstNodata=DG_NODATA, outputType=gdal.GDT_Byte, creationOptions=DG_CREATE_OPTIONS)
-        if out is None:
-            raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
-        out = None
+        _mask_raster_to_perimeter(os.path.join(dg_dir, dg_file), perimeter_gpkg, os.path.join(out_dir, dg_file),
+                                  DG_NODATA, gdal.GDT_Byte)
 
 
-def _mosaic_dg_layer(region_dg_files, output_path, tmp_dir):
+def _mask_raster_to_perimeter(src, perimeter_gpkg, dst, nodata, output_type):
     """
-    Mosaic the per-region DG layers (masked to their perimeters, NoData 255, all on the vhm_150cm
-    grid) into one tiled, compressed GeoTIFF.
+    Copy src to dst, keeping only pixels whose center lies inside the (unbuffered) region
+    perimeter; all others (and NoData of src) become nodata. Same grid as src.
+    """
+    ds = gdal.Open(src)
+    gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
+    ds = None
+    bounds = (gt[0], gt[3] + ysize * gt[5], gt[0] + xsize * gt[1], gt[3])
+    out = gdal.Warp(dst, src, format='GTiff',
+                    cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
+                    outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
+                    dstNodata=nodata, outputType=output_type, creationOptions=DG_CREATE_OPTIONS)
+    if out is None:
+        raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
+    out = None
+
+
+def _mosaic_dg_layer(region_dg_files, output_path, tmp_dir, nodata=DG_NODATA):
+    """
+    Mosaic per-region rasters (masked to their perimeters, all on the same grid, e.g. the DG
+    layers on the vhm_150cm grid) into one tiled, compressed GeoTIFF.
     """
     vrt_path = os.path.join(tmp_dir, os.path.splitext(os.path.basename(output_path))[0] + "_mosaic.vrt")
-    vrt = gdal.BuildVRT(vrt_path, region_dg_files, srcNodata=DG_NODATA, VRTNodata=DG_NODATA)
+    vrt = gdal.BuildVRT(vrt_path, region_dg_files, srcNodata=nodata, VRTNodata=nodata)
     if vrt is None:
         raise QgsProcessingException(f"Building the DG mosaic {vrt_path} failed")
     vrt = None
