@@ -281,15 +281,58 @@ def copy_vector_file(input_path: str, output_path: str, context: QgsProcessingCo
                           )['OUTPUT']
 
 # Function to create and empty copy of a GeoTIFF raster
-def create_empty_copy(input_raster, output_raster):
+def create_empty_copy(input_raster, output_raster, driver_name=None, options=None):
+    # driver_name/options: e.g. 'GTiff' + ['TILED=YES', 'COMPRESS=DEFLATE'] - needed when input_raster is a
+    # VRT window (see raster_window_vrt) and to avoid full-size uncompressed temp files on large VHMs
     in_ds = gdal.Open(input_raster)
-    driver = in_ds.GetDriver()
+    driver = gdal.GetDriverByName(driver_name) if driver_name else in_ds.GetDriver()
     out_ds = driver.Create(output_raster, in_ds.RasterXSize, in_ds.RasterYSize, in_ds.RasterCount,
-                           in_ds.GetRasterBand(1).DataType)
+                           in_ds.GetRasterBand(1).DataType, options or [])
     out_ds.SetGeoTransform(in_ds.GetGeoTransform())
     out_ds.SetProjection(in_ds.GetProjection())
     ds = None
     out_ds = None
+
+
+def raster_window_vrt(src_raster, extent, out_vrt, buffer=0.0, origin_step=None):
+    """
+    Write a VRT that shows only a window of src_raster: extent (xmin, ymin, xmax, ymax) plus buffer,
+    snapped outwards to the pixel grid of src_raster and clipped to its bounds. The VRT keeps the
+    grid of src_raster exactly (integer pixel offsets), so results computed on it match those on
+    the full raster pixel by pixel. Writing it is instant, no pixels are copied.
+    origin_step [m]: additionally shift the window origin only by multiples of origin_step from the
+    raster origin (e.g. 1.0 for a 1.5 m raster: even pixel offsets), so that rasters derived from
+    the window by resampling (e.g. to 1 m) stay on the same grid as when derived from the full raster.
+
+    Returns out_vrt, src_raster if the window covers the whole raster (no VRT needed), or None if
+    the window does not overlap the raster.
+    """
+    import math
+    ds = gdal.Open(src_raster)
+    gt = ds.GetGeoTransform()
+    xmin, ymin, xmax, ymax = extent[0] - buffer, extent[1] - buffer, extent[2] + buffer, extent[3] + buffer
+    # pixel offsets (north-up raster: gt[5] < 0)
+    col0 = max(0, int(math.floor((xmin - gt[0]) / gt[1])))
+    col1 = min(ds.RasterXSize, int(math.ceil((xmax - gt[0]) / gt[1])))
+    row0 = max(0, int(math.floor((ymax - gt[3]) / gt[5])))
+    row1 = min(ds.RasterYSize, int(math.ceil((ymin - gt[3]) / gt[5])))
+    if origin_step:
+        # smallest pixel count n with n * resolution a multiple of origin_step (else 1)
+        for axis, res in ((0, gt[1]), (1, abs(gt[5]))):
+            n = next((k for k in range(1, 101) if abs(k * res / origin_step - round(k * res / origin_step)) < 1e-6), 1)
+            if axis == 0:
+                col0 = col0 - col0 % n
+            else:
+                row0 = row0 - row0 % n
+    full = (col0, row0, col1, row1) == (0, 0, ds.RasterXSize, ds.RasterYSize)
+    ds = None
+    if col1 <= col0 or row1 <= row0:
+        return None
+    if full:
+        return src_raster
+    vrt = gdal.Translate(out_vrt, src_raster, format='VRT', srcWin=[col0, row0, col1 - col0, row1 - row0])
+    vrt = None
+    return out_vrt
 
 
 # Remove fields from QGIS layer

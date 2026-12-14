@@ -58,7 +58,11 @@ def calculate_dg(working_root,
                  del_tmp=True,
                  gdal_create_options='COMPRESS=DEFLATE|PREDICTOR=2|ZLEVEL=9',
                  context=None,
-                 feedback=None):
+                 feedback=None,
+                 work_extent_buffer=25.0):
+    # work_extent_buffer [m]: the DG rasters are only computed within the stands' extent plus this
+    # buffer (aligned to the VHM grid), not the full VHM extent (see raster_window_vrt). 25 m covers
+    # the default local density moving windows (radius <= 14 m) at the stand map's outer edge.
     # feedback=None still gets the Start/step/Finished lines in the log file via
     # SubprocessTimer(log=log) - only the Processing feedback panel is skipped.
     timer = SubprocessTimer(feedback, "Calculate crown coverage", "C", log=log)
@@ -148,6 +152,19 @@ def calculate_dg(working_root,
 
             stands_layer.updateFeature(f)
 
+    # Restrict the work area to the stands' extent (+ buffer): rasterizing and classifying over the
+    # full VHM extent costs hours and dozens of GB per temp file on large VHMs (e.g. CH-wide VHM
+    # with a regionwise run, where each region only covers a small part of it)
+    ext = stands_layer.extent()
+    vhm_window = os.path.join(tmp_output_folder, "dg_vhm_window.vrt")
+    vhm_work = raster_window_vrt(vhm, (ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum()),
+                                 vhm_window, buffer=work_extent_buffer, origin_step=1.0) or vhm
+    # (origin_step=1.0: add_coniferous_proportion() resamples the DG layer to 1 m, keep that grid)
+    if vhm_work != vhm:
+        log.debug(f'DG work area limited to stands extent + {work_extent_buffer} m: {vhm_work}')
+    # temp rasters (Float32 thresholds): tiled + compressed instead of full-size uncompressed
+    tmp_create_options = ['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=IF_SAFER']
+
     # create a list (for iteration) with dg-classes to be calculated
     # assign: 1. a column_prefix, 2. a limit (dg_lim_field),
     # 3. - 5. the necessary raster layers (dg_tmp_file_b and C as well as dg_layer_file)
@@ -192,7 +209,7 @@ def calculate_dg(working_root,
                 'OUTPUT': dg_layer_file}, feedback=feedback)
         else:
             # create an empty DG layer based on vhm extents for each layer
-            create_empty_copy(vhm, dg_tmp_file_b)
+            create_empty_copy(vhm_work, dg_tmp_file_b, driver_name='GTiff', options=tmp_create_options)
             # burn vector value into raster
             processing.run("gdal:rasterize_over", {
                 'INPUT': stands_dg,
@@ -201,7 +218,7 @@ def calculate_dg(working_root,
                 'ADD': False, 'EXTRA': ''}, feedback=feedback)
             # classify raster
             processing.run("gdal:rastercalculator", {
-                'INPUT_A': vhm, 'BAND_A': 1,
+                'INPUT_A': vhm_work, 'BAND_A': 1,
                 'INPUT_B': dg_tmp_file_b, 'BAND_B': 1,
                 'INPUT_C': dg_tmp_file_c, 'BAND_C': 1,
                 'INPUT_D': None, 'BAND_D': -1, 'INPUT_E': None, 'BAND_E': -1, 'INPUT_F': None, 'BAND_F': -1,
@@ -218,6 +235,9 @@ def calculate_dg(working_root,
 
         end_time = time.time()
         log.debug(f'{column_prefix}layer classification execution time: {str(timedelta(seconds=(end_time - start_time)))}')
+
+    if del_tmp and vhm_work != vhm and os.path.exists(vhm_window):
+        os.remove(vhm_window)
 
     if feedback is not None and feedback.isCanceled():
         results = {f"dg_layer_{key}": value for key, value in dg_files.items()}

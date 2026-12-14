@@ -4,7 +4,7 @@ import processing
 import logging
 import traceback
 from collections import ChainMap
-from osgeo import ogr
+from osgeo import ogr, gdal
 
 from qgis.PyQt.QtWidgets import QApplication
 from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, QgsVectorLayer, QgsVectorFileWriter, \
@@ -12,7 +12,7 @@ from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, 
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber
 
 from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
-                                                write_tbk_gpkg_metadata)
+                                                write_tbk_gpkg_metadata, raster_window_vrt)
 from tbk_qgis.tbk.general.persistence_utility import (read_dict_from_toml_file, write_dict_to_toml_file)
 from tbk_qgis.tbk.general.qgis_processing_utility import QgsUtility
 from tbk_qgis.tbk.tools.A_workflows.tbk_qgis_processing_algorithm_toolsA import TBkProcessingAlgorithmToolA
@@ -289,6 +289,9 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             bk_process_region_ID_prefix = []
 
         region_ID_prefix = []
+        # per-region stands with DG/NH and region root dirs (for the DG layer mosaic)
+        regions_stands_dg_nh = []
+        region_root_dirs = []
 
         print(f"Sorting with region attribute")
         log.info(f"Sorting with region attribute")
@@ -298,9 +301,9 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
         # initialize feedback
         # number of total_processing_steps is number of regions + merging (1)
-        # + processing steps (see alg loop after merging) + local densities (2, because it's long)
+        # + DG mosaic (1) + processing steps (see alg loop after merging) + local densities (2, because it's long)
         # + last step (so that the second to last step doesn't already show 100%)
-        total_processing_steps = len(features_sorted) + 1 + 4 + 2 + 1
+        total_processing_steps = len(features_sorted) + 1 + 1 + 2 + 2 + 1
         feedback = QgsProcessingMultiStepFeedback(total_processing_steps, feedback)
         processing_step = 0
 
@@ -547,8 +550,56 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 else:
                     region_log(f"Skipped cleanup, file already exists (overwrite = False)")
 
+            # --- Crown coverage (DG) and coniferous proportion (NH) per region
+            # (not once on the merged stand map: there both would work on the full extent of
+            # vhm_150cm/the DG layers, hours to days for a CH-wide VHM). calculate_dg() limits its
+            # work area to the region's stands itself, so vhm_150cm needs no per-region clip.
+            region_dg_dir = os.path.join(region_root_dir, 'dg_layers')
+            region_dg_perimeter_dir = os.path.join(region_root_dir, 'dg_layers_perimeter')
+            parameters_region['stands_clipped_no_gaps'] = parameters_region["output_stand_map_clean"]
+            parameters_region['stands_dg'] = os.path.join(region_bk_process_dir, "stands_dg.gpkg")
+            parameters_region['dg_layer'] = os.path.join(region_dg_dir, "dg_layer.tif")
+            parameters_region['stands_dg_nh'] = os.path.join(region_bk_process_dir, "stands_dg_nh.gpkg")
+
+            if overwrite or not _step_output_done(parameters_region['stands_dg']):
+                region_step("-> crown coverage")
+                step_start = time.time()
+                processing.run(TBkCalculateCrownCoverageAlgorithm(), parameters_region,
+                               context=context, feedback=feedback, is_child_algorithm=True)
+                _mark_step_output_done(parameters_region['stands_dg'])
+                region_step(f"<- crown coverage done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+            else:
+                region_log(f"Skipped crown coverage, file already exists (overwrite = False)")
+
+            # DG layers outside the region's own stands are meaningless (threshold 0 there, i.e.
+            # every vegetation pixel in the buffer counts as covered): keep only pixels whose
+            # center lies in the (unbuffered) region perimeter for the mosaic, so they don't
+            # overwrite the neighbouring regions
+            if overwrite or not _step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0])):
+                _mask_dg_layers_to_perimeter(region_dg_dir, output_vector, region_dg_perimeter_dir)
+                _mark_step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0]))
+
+            # coniferous raster: only the region's window (VRT, grid of the source raster kept),
+            # add_coniferous_proportion() otherwise aggregates over the source raster's full extent
+            if params.coniferous_raster:
+                bb = region_geom.boundingBox()
+                parameters_region['coniferous_raster'] = raster_window_vrt(
+                    params.coniferous_raster, (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
+                    os.path.join(region_base_data_dir, 'MG_window.vrt'), buffer=50)
+            if overwrite or not _step_output_done(parameters_region['stands_dg_nh']):
+                region_step("-> coniferous proportion")
+                step_start = time.time()
+                processing.run(TBkAddConiferousProportionAlgorithm(), parameters_region,
+                               context=context, feedback=feedback, is_child_algorithm=True)
+                _mark_step_output_done(parameters_region['stands_dg_nh'])
+                region_step(f"<- coniferous proportion done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+            else:
+                region_log(f"Skipped coniferous proportion, file already exists (overwrite = False)")
+
             # --- Collect regions and ID/name
             regions_stand_map.append(parameters_region["output_stand_map_clean"])
+            regions_stands_dg_nh.append(parameters_region['stands_dg_nh'])
+            region_root_dirs.append(region_root_dir)
             # collect bk_process results as well - not available for small regions (fast path
             # skips the delineation chain entirely, so these per-step debug/troubleshooting
             # artifacts are never produced); bk_process_region_ID_prefix tracks only the
@@ -601,14 +652,15 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         log.info(f"All {len(region_ID_prefix)} Regions processed: \n{region_ID_prefix}")
         log.info(f"Layer results per region: \n{regions_stand_map}")
 
-        # write to working dir for compatibility with the following tools
-        merged = os.path.join(bk_process_dir, 'stands_regions_merged.gpkg')
+        # write to working dir for compatibility with the following tools: the region stand maps
+        # already carry DG/NH (computed per region), so they are merged as stands_dg_nh.gpkg
+        merged = os.path.join(bk_process_dir, 'stands_dg_nh.gpkg')
 
         # if True or not os.path.exists(merged): # force overwrite
         if overwrite or not _step_output_done(merged):
             print(f"Now merging into one single Stand Map")
             processing.run("TBk:TBk postprocess merge stand maps", {
-                'tbk_map_layers': regions_stand_map,
+                'tbk_map_layers': regions_stands_dg_nh,
                 'id_prefix': 2,  # '2' corresponds to the "custom" option
                 'custom_prefix_list': str(region_ID_prefix),  # Pass the list as a string
                 'OUTPUT': merged
@@ -679,6 +731,23 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                     }, context=context, feedback=feedback, is_child_algorithm=True)
                     _mark_step_output_done(merged_raster)
 
+        # --- Mosaic the per-region DG layers (each masked to its own perimeter) into
+        # result_dir/dg_layers, where the following tools and TBkCreateProject expect them
+        processing_step = processing_step + 1
+        feedback.setCurrentStep(processing_step)
+        if feedback.isCanceled():
+            return {}
+        dg_dir = self._get_dg_output_dir(result_dir)
+        for dg_file in DG_LAYER_FILES:
+            dg_mosaic = os.path.join(dg_dir, dg_file)
+            if overwrite or not _step_output_done(dg_mosaic):
+                wf_log(f"-> mosaic {dg_file}")
+                step_start = time.time()
+                _mosaic_dg_layer([os.path.join(r, 'dg_layers_perimeter', dg_file) for r in region_root_dirs],
+                                 dg_mosaic, bk_process_dir)
+                _mark_step_output_done(dg_mosaic)
+                wf_log(f"<- mosaic {dg_file} done ({str(timedelta(seconds=round(time.time() - step_start)))})")
+
         # *************************************** #
         # ---   ***  TBk Attributierung    *** ---#
         # *************************************** #
@@ -688,11 +757,10 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         parameters["working_dir"] = bk_process_dir
 
         # set outputs of the individual tools (for toolchain)
-        parameters['stands_clipped_no_gaps'] = os.path.join(parameters["working_dir"], "stands_regions_merged.gpkg")
-        parameters['stands_dg'] = os.path.join(parameters["working_dir"], "stands_dg.gpkg")  # out calc_dg > in calc_nh
-        parameters['dg_layer'] = os.path.join(parameters["result_dir"], "dg_layers", "dg_layer.tif")  # > in calc_nh
+        # (crown coverage and coniferous proportion ran per region, see region loop)
+        parameters['dg_layer'] = os.path.join(parameters["result_dir"], "dg_layers", "dg_layer.tif")  # DG mosaic
         parameters['stands_dg_nh'] = os.path.join(parameters["working_dir"],
-                                                  "stands_dg_nh.gpkg")  # out calc_nh > in add_attributes
+                                                  "stands_dg_nh.gpkg")  # merged regions > in add_attributes
         parameters["input_to_attribute"] = parameters['stands_dg_nh']  # > in add_attributes
         parameters['stands_dg_nh_vegZone'] = os.path.join(parameters["working_dir"],
                                                           "stands_dg_nh_vegZone.gpkg")  # out add_attributes
@@ -708,8 +776,6 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
         # --- run remaining algorithms (skip if output exists and overwrite = False)
         attribution_algs_and_outputs = [
-            (TBkCalculateCrownCoverageAlgorithm(), parameters['stands_dg']),
-            (TBkAddConiferousProportionAlgorithm(), parameters['stands_dg_nh']),
             (TBkAppendStandAttributesAlgorithm(), parameters['stands_dg_nh_vegZone']),
             (TBkPostprocessHdomDiff(), parameters['diff_hdom_vhm']),
             # TBkCreateProject runs after finalize (below), so it can copy the stand map's metadata
@@ -958,6 +1024,53 @@ def _build_small_region_stand_map(perimeter_layer, geom, region_area_m2, vhm_10m
             if hmax_missing:
                 feat["hmax"] = 0
             written_layer.updateFeature(feat)
+
+
+# DG layers written by calculate_dg() (dg_layer.tif first: its .done marker stands for all of them)
+DG_LAYER_FILES = ["dg_layer.tif", "dg_layer_ks.tif", "dg_layer_us.tif", "dg_layer_ms.tif", "dg_layer_os.tif",
+                  "dg_layer_ueb.tif"]
+DG_NODATA = 255
+DG_CREATE_OPTIONS = ['TILED=YES', 'COMPRESS=DEFLATE', 'PREDICTOR=2', 'BIGTIFF=IF_SAFER', 'NUM_THREADS=ALL_CPUS']
+
+
+def _mask_dg_layers_to_perimeter(dg_dir, perimeter_gpkg, out_dir):
+    """
+    Copy the region's DG layers to out_dir, keeping only pixels whose center lies inside the
+    (unbuffered) region perimeter; all others become NoData (255). Same grid as the input.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    for dg_file in DG_LAYER_FILES:
+        src = os.path.join(dg_dir, dg_file)
+        ds = gdal.Open(src)
+        gt, xsize, ysize = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
+        ds = None
+        bounds = (gt[0], gt[3] + ysize * gt[5], gt[0] + xsize * gt[1], gt[3])
+        out = gdal.Warp(os.path.join(out_dir, dg_file), src, format='GTiff',
+                        cutlineDSName=perimeter_gpkg, cutlineLayer='perimeter',
+                        outputBounds=bounds, xRes=gt[1], yRes=abs(gt[5]),
+                        dstNodata=DG_NODATA, outputType=gdal.GDT_Byte, creationOptions=DG_CREATE_OPTIONS)
+        if out is None:
+            raise QgsProcessingException(f"Masking {src} to {perimeter_gpkg} failed")
+        out = None
+
+
+def _mosaic_dg_layer(region_dg_files, output_path, tmp_dir):
+    """
+    Mosaic the per-region DG layers (masked to their perimeters, NoData 255, all on the vhm_150cm
+    grid) into one tiled, compressed GeoTIFF.
+    """
+    vrt_path = os.path.join(tmp_dir, os.path.splitext(os.path.basename(output_path))[0] + "_mosaic.vrt")
+    vrt = gdal.BuildVRT(vrt_path, region_dg_files, srcNodata=DG_NODATA, VRTNodata=DG_NODATA)
+    if vrt is None:
+        raise QgsProcessingException(f"Building the DG mosaic {vrt_path} failed")
+    vrt = None
+    if os.path.exists(output_path):
+        gdal.GetDriverByName('GTiff').Delete(output_path)
+    out = gdal.Translate(output_path, vrt_path, format='GTiff', creationOptions=DG_CREATE_OPTIONS)
+    if out is None:
+        raise QgsProcessingException(f"Writing the DG mosaic {output_path} failed")
+    out = None
+    os.remove(vrt_path)
 
 
 def _step_output_done(output_path):
