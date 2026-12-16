@@ -33,6 +33,7 @@ from tbk_qgis.tbk.tools.G_utility.tool_create_TBk_project import TBkCreateProjec
 
 import gc
 import json
+import shutil
 import signal
 import subprocess
 import sys
@@ -325,9 +326,10 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
         # initialize feedback
         # number of total_processing_steps is number of regions + merging (1)
-        # + DG mosaic (1) + processing steps (see alg loop after merging) + local densities (2, because it's long)
+        # + DG mosaic (1) + processing steps (see alg loop after merging) + project (1)
+        # + local densities (1 + 1 per region)
         # + last step (so that the second to last step doesn't already show 100%)
-        total_processing_steps = len(features_sorted) + 1 + 1 + 1 + 2 + 1
+        total_processing_steps = len(features_sorted) + 1 + 1 + 1 + 1 + 1 + len(features_sorted) + 1
         feedback = QgsProcessingMultiStepFeedback(total_processing_steps, feedback)
         processing_step = 0
 
@@ -688,21 +690,42 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             return {}
 
         if parameters['calc_local_density']:
-            local_density_output = os.path.join(result_dir, "local_densities", "TBk_local_densities.gpkg")
+            # per region (on a window of the DG mosaic around the region's stands, see
+            # _process_region_local_density), serially or in parallel worker processes, then merged
+            local_density_dir = os.path.join(result_dir, "local_densities")
+            local_density_output = os.path.join(local_density_dir, "TBk_local_densities.gpkg")
             if overwrite or not _step_output_done(local_density_output):
-                wf_log("-> local density")
+                wf_log("-> local density (per region)")
                 ld_start = time.time()
-                processing.run("TBk:TBk postprocess local density", {
-                'path_tbk_input': result_dir,
-                'mg_use': True,
-                'mg_input': parameters["coniferous_raster"],
-                'tbk_input_file': 'TBk_Bestandeskarte.gpkg', 'output_suffix': '',
-                'table_density_classes': [1, 85, 100, 7, 2, 60, 85, 14, 3, 40, 60, 14, 4, 25, 40, 14, 5, 0, 25, 7, 12, 60,
-                                          100, 14],
-                'calc_all_dg': True, 'min_size_clump': 1200, 'min_size_stand': 1200, 'holes_thresh': 400,
-                'buffer_smoothing': True,
-                'buffer_smoothing_dist': 7, 'save_unclipped': False, 'grid_cell_size': 3},
-                              context=context, feedback=feedback, is_child_algorithm=True)
+                ld_jobs = [{
+                    'task': 'local_density', 'index': job['index'], 'total': job['total'],
+                    'region_name': job['region_name'], 'region_root_dir': job['region_root_dir'],
+                    'region_area_m2': job['region_area_m2'], 'overwrite': overwrite,
+                    'final_stand_map': parameters['final_stand_map'], 'dg_dir': dg_dir,
+                    'mg_src': params.coniferous_raster, 'ld_parameters': LOCAL_DENSITY_PARAMETERS,
+                } for job in region_jobs]
+                if n_workers > 1 and len(ld_jobs) > 1:
+                    failed = _run_regions_parallel(ld_jobs, {}, n_workers, feedback, wf_log,
+                                                   step_offset=processing_step)
+                    if failed is None:  # cancelled
+                        return {}
+                    if failed:
+                        raise QgsProcessingException(
+                            f"Local density failed for {len(failed)} of {len(ld_jobs)} regions: "
+                            f"{[name for name, _ in failed]}. See the worker logs: "
+                            f"{[log_path for _, log_path in failed]}. Run the tool again with the same "
+                            f"output folder to resume.")
+                else:
+                    for ld_job in ld_jobs:
+                        feedback.setCurrentStep(processing_step + ld_job['index'])
+                        if feedback.isCanceled():
+                            return {}
+                        wf_log(f"-> local density region {ld_job['region_name']} "
+                               f"({ld_job['index']}/{ld_job['total']})")
+                        _process_region_local_density(ld_job, context, feedback, wf_log)
+                processing_step = processing_step + len(region_jobs)
+                feedback.setCurrentStep(processing_step)
+                _merge_region_local_densities(ld_jobs, local_density_dir, wf_log)
                 _mark_step_output_done(local_density_output)
                 ld_elapsed = str(timedelta(seconds=round(time.time() - ld_start)))
                 wf_log(f"<- local density done ({ld_elapsed})")
@@ -1144,6 +1167,158 @@ def _process_region(job, parameters, context, feedback, log_line):
     region_log("-------------------------------")
 
 
+# parameters of «TBk postprocess local density» in Generate BK Regionwise
+LOCAL_DENSITY_PARAMETERS = {
+    'tbk_input_file': 'TBk_Bestandeskarte.gpkg', 'output_suffix': '',
+    'table_density_classes': [1, 85, 100, 7, 2, 60, 85, 14, 3, 40, 60, 14, 4, 25, 40, 14, 5, 0, 25, 7, 12, 60,
+                              100, 14],
+    'calc_all_dg': True, 'min_size_clump': 1200, 'min_size_stand': 1200, 'holes_thresh': 400,
+    'buffer_smoothing': True,
+    'buffer_smoothing_dist': 7, 'save_unclipped': False, 'grid_cell_size': 3}
+
+
+def _local_density_window_buffer(ld_parameters):
+    """
+    Buffer [m] of the DG window around a region's stands for the local densities: the largest moving
+    window radius (focal statistics see the real neighbour pixels) plus the reach of the buffer smoothing
+    (minus/plus buffer, plus 1.5 m), plus a margin for density polygons cut at the window edge (their
+    holes and area filters).
+    """
+    radii = [float(r) for r in ld_parameters['table_density_classes'][3::4]]
+    smoothing = ld_parameters['buffer_smoothing_dist'] + 1.5 if ld_parameters['buffer_smoothing'] else 0
+    return max(radii) + smoothing + 25
+
+
+def _process_region_local_density(job, context, feedback, log_line):
+    """
+    Local densities of one region of «Generate BK Regionwise» (job, see ld_jobs there): the region's
+    stands from the final stand map (ID_meta = region name, set by the region merge), the DG layers as a
+    window of the DG mosaic (result_dir/dg_layers) around these stands, so that the moving windows see
+    the neighbour regions' pixels at the region border as in a run on the whole map. Then the unchanged
+    «TBk postprocess local density» on this folder (regions/<R>/local_density, outputs in its
+    local_densities subfolder). Runs in the main process or in a worker (regionwise_worker.py).
+    A region without stands large enough or without any density polygon writes the marker
+    no_local_densities instead. Skipped if done (.done marker).
+    """
+    region_name = job['region_name']
+    ld_root = os.path.join(job['region_root_dir'], 'local_density')
+    ld_parameters = job['ld_parameters']
+    ld_output = os.path.join(ld_root, 'local_densities', 'TBk_local_densities.gpkg')
+    no_ld_marker = os.path.join(ld_root, 'no_local_densities')
+    start = time.time()
+    def step(msg):
+        log_line(f"    [R {str(timedelta(seconds=round(time.time() - start)))}] {msg}")
+
+    if not job['overwrite'] and (_step_output_done(ld_output) or _step_output_done(no_ld_marker)):
+        step(f"Skipped local density of region {region_name}, output already exists (overwrite = False)")
+        return
+    if os.path.exists(ld_root):
+        shutil.rmtree(ld_root)
+    os.makedirs(os.path.join(ld_root, 'dg_layers'))
+
+    def no_local_densities(reason):
+        with open(no_ld_marker, 'w', encoding='utf-8') as f:
+            f.write(reason + "\n")
+        _mark_step_output_done(no_ld_marker)
+        step(f"<- no local densities in region {region_name}: {reason}")
+
+    # --- the region's stands from the final stand map (exact match on ID_meta, not an ID prefix)
+    stands = os.path.join(ld_root, ld_parameters['tbk_input_file'])
+    src = gdal.OpenEx(job['final_stand_map'], gdal.OF_VECTOR)
+    layer_name = src.GetLayer(0).GetName()
+    src = None
+    region_value = region_name.replace("'", "''")
+    out = gdal.VectorTranslate(stands, job['final_stand_map'], format='GPKG', layers=[layer_name],
+                               layerName=layer_name, where=f"\"ID_meta\" = '{region_value}'")
+    if out is None:
+        raise QgsProcessingException(f"Extracting the stands of region {region_name} failed")
+    out = None
+    ds = ogr.Open(stands)
+    stand_layer = ds.GetLayer(0)
+    n_stands = stand_layer.GetFeatureCount()
+    n_large = sum(1 for f in stand_layer
+                  if f.GetGeometryRef() is not None
+                  and f.GetGeometryRef().GetArea() > ld_parameters['min_size_stand'])
+    xmin, xmax, ymin, ymax = stand_layer.GetExtent() if n_stands else (0, 0, 0, 0)
+    ds = None
+    if n_large == 0:
+        no_local_densities(f"no stand > {ld_parameters['min_size_stand']} m2 ({n_stands} stands)")
+        return
+
+    # --- DG layers: window of the mosaic around the stands (origin on whole metres from the mosaic
+    # origin, so the coniferous raster resampled to 1 m on the window keeps the grid of the whole map)
+    buffer = _local_density_window_buffer(ld_parameters)
+    step(f"-> DG window ({n_stands} stands, buffer {buffer} m)")
+    for dg_file in DG_LAYER_FILES:
+        window = raster_window_vrt(os.path.join(job['dg_dir'], dg_file), (xmin, ymin, xmax, ymax),
+                                   os.path.join(ld_root, os.path.splitext(dg_file)[0] + '_window.vrt'),
+                                   buffer=buffer, origin_step=1.0)
+        if window is None:
+            raise QgsProcessingException(f"The stands of region {region_name} do not overlap "
+                                         f"{os.path.join(job['dg_dir'], dg_file)}")
+        out = gdal.Translate(os.path.join(ld_root, 'dg_layers', dg_file), window, format='GTiff',
+                             creationOptions=DG_CREATE_OPTIONS)
+        if out is None:
+            raise QgsProcessingException(f"Writing the DG window {dg_file} of region {region_name} failed")
+        out = None
+        if window != os.path.join(job['dg_dir'], dg_file):
+            os.remove(window)
+
+    # --- local densities (tool unchanged)
+    step("-> TBk postprocess local density")
+    try:
+        processing.run("TBk:TBk postprocess local density", dict(
+            ld_parameters, path_tbk_input=ld_root, mg_use=bool(job['mg_src']), mg_input=job['mg_src']),
+            context=context, feedback=feedback, is_child_algorithm=True)
+    except QgsProcessingException as e:
+        if "No local density polygons overlap" not in str(e):
+            raise
+        no_local_densities("no local density polygon in the stands")
+        return
+    _mark_step_output_done(ld_output)
+    step(f"<- local density of region {region_name} done")
+
+
+def _merge_region_local_densities(ld_jobs, local_density_dir, wf_log):
+    """
+    Merge the regions' local densities (regions/<R>/local_density/local_densities) into
+    local_density_dir: TBk_local_densities.gpkg and TBk_Bestandeskarte_local_densities.gpkg (all
+    stands; those of regions without local densities with empty metrics, as in a run on the whole map).
+    """
+    os.makedirs(local_density_dir, exist_ok=True)
+    ld_files, stand_files, stands_without = [], [], []
+    for job in ld_jobs:
+        ld_root = os.path.join(job['region_root_dir'], 'local_density')
+        region_ld = os.path.join(ld_root, 'local_densities', 'TBk_local_densities.gpkg')
+        if os.path.exists(region_ld):
+            ld_files.append(region_ld)
+            stand_files.append(os.path.join(ld_root, 'local_densities', 'TBk_Bestandeskarte_local_densities.gpkg'))
+        else:
+            stands_without.append(os.path.join(ld_root, job['ld_parameters']['tbk_input_file']))
+    if not ld_files:
+        wf_log("No local densities in any region, nothing to merge")
+        return
+    # regions with local densities first: the first file sets the fields of the output
+    _merge_gpkg_layers(ld_files, os.path.join(local_density_dir, 'TBk_local_densities.gpkg'))
+    _merge_gpkg_layers(stand_files + stands_without,
+                       os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg'))
+    wf_log(f"Merged local densities of {len(ld_files)} regions"
+           + (f" ({len(stands_without)} regions without local densities)" if stands_without else ""))
+
+
+def _merge_gpkg_layers(sources, output_path):
+    """Append the first layer of each source GeoPackage into one layer (named as the output file)."""
+    layer_name = os.path.splitext(os.path.basename(output_path))[0]
+    if os.path.exists(output_path):
+        os.remove(output_path)
+    for i, source in enumerate(sources):
+        out = gdal.VectorTranslate(output_path, source, format='GPKG', layerName=layer_name,
+                                   accessMode=None if i == 0 else 'append')
+        if out is None:
+            raise QgsProcessingException(f"Merging {source} into {output_path} failed")
+        out = None
+
+
 def _worker_python():
     """
     Python interpreter for the region worker processes: the one of the running QGIS. In QGIS Desktop
@@ -1213,12 +1388,14 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
             # start workers
             while pending and len(running) < n_workers:
                 job = pending.pop(0)
-                job_file = os.path.join(job['region_root_dir'], 'region_worker_job.json')
+                # region_worker.log for the region processing, region_worker_<task>.log for later tasks
+                suffix = f"_{job['task']}" if job.get('task', 'region') != 'region' else ''
+                job_file = os.path.join(job['region_root_dir'], f'region_worker{suffix}_job.json')
                 with open(job_file, 'w', encoding='utf-8') as f:
                     json.dump({'job': job, 'parameters': worker_parameters,
                                'prefix_path': QgsApplication.prefixPath(), 'plugin_root': plugin_root,
                                'sys_path': sys.path, 'parent_pid': os.getpid()}, f, indent=1, default=str)
-                log_path = os.path.join(job['region_root_dir'], 'region_worker.log')
+                log_path = os.path.join(job['region_root_dir'], f'region_worker{suffix}.log')
                 log_file = open(log_path, 'w', encoding='utf-8')
                 proc = subprocess.Popen([python, worker_script, job_file], stdout=log_file,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,

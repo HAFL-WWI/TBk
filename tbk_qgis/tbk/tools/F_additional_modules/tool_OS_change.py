@@ -238,9 +238,10 @@ class TBkPostprocessOSChange(TBkProcessingAlgorithmToolF):
         # hdom_old = 40, hdom_new = 20 -> case 99, partially cleared tall stand (dropped to half)
         # hdom_old = 10, hdom_new = 2  -> case 101, fully cleared low stand
         # hdom_old = 40, hdom_new = 35 -> case change_DG, not sufficient reduction to be considered cleared
-        thresh_hdom_split = parameters['thresh_hdom_split']
-        frac_full = parameters['frac_full']
-        frac_partial = parameters['frac_partial']
+        # parameterAs*: falls back to the defaults if the advanced parameters are not given (e.g. headless)
+        thresh_hdom_split = self.parameterAsDouble(parameters, 'thresh_hdom_split', context)
+        frac_full = self.parameterAsDouble(parameters, 'frac_full', context)
+        frac_partial = self.parameterAsDouble(parameters, 'frac_partial', context)
         cond_partial = f"(A>{thresh_hdom_split})*(B>=({frac_full})*A)*(B<({frac_partial})*A)"
         cond_full_tall = f"(A>{thresh_hdom_split})*(B<({frac_full})*A)"
         cond_full_low = f"(A<{thresh_hdom_split})*(B<({frac_full})*A)"

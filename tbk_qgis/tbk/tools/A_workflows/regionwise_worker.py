@@ -1,7 +1,8 @@
 """
 Worker process of «Generate BK Regionwise» with n_workers > 1 (see _run_regions_parallel in
 tool_mainTBk_regionwise.py): starts a headless QGIS, registers the TBk and GRASS providers and processes
-one region with _process_region().
+one region with _process_region() (or, for job['task'] == 'local_density', its local densities with
+_process_region_local_density()).
 
 Usage: <python of the running QGIS> regionwise_worker.py <region_worker_job.json>
 
@@ -85,7 +86,8 @@ def main(job_file):
         grass_provider = GrassProvider()
         registry.addProvider(grass_provider)
 
-    from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk_regionwise import _process_region
+    from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk_regionwise import _process_region, \
+        _process_region_local_density
 
     class PrintFeedback(QgsProcessingFeedback):
         """Writes all messages to stdout (the region's worker log)."""
@@ -118,7 +120,10 @@ def main(job_file):
     start = time.time()
     print(f"Region {job['region_name']} ({job['index']}/{job['total']}), worker pid {os.getpid()}, "
           f"python {sys.executable}", flush=True)
-    _process_region(job, spec['parameters'], context, feedback, lambda line: print(line, flush=True))
+    if job.get('task', 'region') == 'local_density':
+        _process_region_local_density(job, context, feedback, lambda line: print(line, flush=True))
+    else:
+        _process_region(job, spec['parameters'], context, feedback, lambda line: print(line, flush=True))
     print(f"Region {job['region_name']} done ({time.time() - start:.0f} s)", flush=True)
 
 
