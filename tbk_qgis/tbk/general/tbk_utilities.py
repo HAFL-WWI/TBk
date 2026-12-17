@@ -497,46 +497,37 @@ def write_tbk_gpkg_metadata(gpkg_path, version_line, algorithm_name, config_file
             feedback.pushWarning(f'Could not write TBk metadata to {gpkg_path}: {e}')
 
 
-# Styles of the TBk project template embedded into the output GeoPackages (embed_tbk_styles):
-# (layer name in TBk_Template.qgz, style name in the GeoPackage, description, use as default)
+# Layer styles embedded into the output GeoPackages (embed_tbk_styles), as versioned .qml files in
+# resources/styles (exported from the layers of TBk_Template.qgz, named in the comments, 2026-12-17):
+# (qml file, style name in the GeoPackage, description, use as default)
 TBK_STAND_MAP_STYLES = [
-    ('Oberhöhe (hdom [m])', 'TBk hdom', 'TBk: Oberhöhe hdom [m], TBk-Labels', True),
-    ('Nadelholzanteil (NH [%])', 'TBk NH', 'TBk: Nadelholzanteil NH [%], TBk-Labels', False),
-    ('Bestandesgrenzen', 'TBk Bestandesgrenzen', 'TBk: Bestandesgrenzen, TBk-Labels', False),
-    ('Bestandesgrenzen (gelb)', 'TBk Bestandesgrenzen gelb', 'TBk: Bestandesgrenzen gelb, TBk-Labels', False),
-    ('TBk Dauerwaldcode', 'TBk Dauerwaldcode', 'TBk: Dauerwaldcode (Phase), Labels', False),
+    ('tbk_stands_hdom.qml', 'TBk hdom', 'TBk: Oberhöhe hdom [m], TBk-Labels', True),  # Oberhöhe (hdom [m])
+    ('tbk_stands_nh.qml', 'TBk NH', 'TBk: Nadelholzanteil NH [%], TBk-Labels', False),  # Nadelholzanteil (NH [%])
+    ('tbk_stands_boundaries.qml', 'TBk Bestandesgrenzen', 'TBk: Bestandesgrenzen, TBk-Labels', False),
+    ('tbk_stands_boundaries_yellow.qml', 'TBk Bestandesgrenzen gelb', 'TBk: Bestandesgrenzen gelb, TBk-Labels',
+     False),  # Bestandesgrenzen (gelb)
+    ('tbk_stands_dw_code.qml', 'TBk Dauerwaldcode', 'TBk: Dauerwaldcode (Phase), Labels', False),  # TBk Dauerwaldcode
 ]
 TBK_LOCAL_DENSITY_STYLES = [
-    ('Lokale Dichtezonen', 'TBk lokale Dichtezonen', 'TBk: lokale Dichtezonen nach Klasse', True),
+    ('tbk_local_densities.qml', 'TBk lokale Dichtezonen', 'TBk: lokale Dichtezonen nach Klasse', True),
 ]
+TBK_STYLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'resources', 'styles')
 
 
-def tbk_template_path():
-    """The QGIS project template shipped with the plugin (resources/TBk_Template.qgz)."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'resources', 'TBk_Template.qgz')
-
-
-def embed_tbk_styles(gpkg_path, styles, project=None, feedback=None):
+def embed_tbk_styles(gpkg_path, styles, feedback=None):
     """
-    Embed layer styles (symbology and labels) of the TBk project template into a GeoPackage (table
+    Embed TBk layer styles (symbology and labels, .qml in resources/styles) into a GeoPackage (table
     layer_styles), so QGIS shows the layer in the TBk style as soon as it is loaded on its own (drag and
     drop, Add Layer): the style marked as default is applied, the others are listed under Layer
     Properties > Style > Load Style > From database.
-    styles: list of (layer name in the project, style name, description, use as default), e.g.
-    TBK_STAND_MAP_STYLES. project: a loaded QgsProject to take the styles from (e.g. the result's
-    TBk_Project.qgz); default: the plugin template, read without resolving its layers.
+    styles: list of (qml file, style name, description, use as default), e.g. TBK_STAND_MAP_STYLES.
     Assumes one feature layer in the GeoPackage. Existing styles with the same name are replaced.
     Never fails the run (only warns).
+    Note: QGIS writes GeoPackages in WAL mode; until QGIS closes the file, the styles can sit in the -wal
+    file next to it (a copy of the .gpkg alone made meanwhile misses them).
     """
     import sqlite3
-    from qgis.PyQt.QtXml import QDomDocument
     try:
-        if project is None:
-            project = QgsProject()
-            flag = (Qgis.ProjectReadFlag.DontResolveLayers if hasattr(Qgis, 'ProjectReadFlag')
-                    else QgsProject.FlagDontResolveLayers)  # styles only, the template's data sources don't exist
-            if not project.read(tbk_template_path(), flag):
-                raise RuntimeError(f'cannot read {tbk_template_path()}')
         connection = sqlite3.connect(gpkg_path)
         try:
             layer_name = connection.execute(
@@ -549,18 +540,16 @@ def embed_tbk_styles(gpkg_path, styles, project=None, feedback=None):
         finally:
             connection.close()
         n_styles = 0
-        for project_layer_name, style_name, description, use_as_default in styles:
-            project_layers = project.mapLayersByName(project_layer_name)
-            if not project_layers:
+        for qml_file, style_name, description, use_as_default in styles:
+            qml_path = os.path.join(TBK_STYLES_DIR, qml_file)
+            if not os.path.isfile(qml_path):
                 if feedback:
-                    feedback.pushInfo(f'Style not embedded, layer not in the project: {project_layer_name}')
+                    feedback.pushWarning(f'Style not embedded, file missing: {qml_path}')
                 continue
-            document = QDomDocument()
-            project_layers[0].exportNamedStyle(document)
             layer = QgsVectorLayer(f'{gpkg_path}|layername={layer_name}', layer_name, 'ogr')
-            ok, error = layer.importNamedStyle(document)
+            message, ok = layer.loadNamedStyle(qml_path)
             if not ok:
-                raise RuntimeError(f'{style_name}: {error}')
+                raise RuntimeError(f'{style_name}: {message}')
             if hasattr(layer, 'saveStyleToDatabaseV2'):  # QGIS >= 3.40, saveStyleToDatabase is deprecated
                 layer.saveStyleToDatabaseV2(style_name, description, use_as_default, '')
             else:

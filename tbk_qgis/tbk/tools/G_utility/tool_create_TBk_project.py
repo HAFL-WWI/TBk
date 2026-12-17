@@ -240,12 +240,12 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
                 n_metadata_layers += 1
         feedback.pushInfo(f"> Layer metadata copied to {n_metadata_layers} layer(s)")
 
-        # --- Embed the project's stand map styles (hdom as default, with the TBk labels) into
+        # --- Embed the TBk stand map styles (resources/styles, hdom as default, with the TBk labels) into
         # TBk_Bestandeskarte.gpkg, so the map also shows them when loaded without the project
         stand_map = result_dir / "TBk_Bestandeskarte.gpkg"
         if stand_map.exists():
             timer.step("Embed styles in TBk_Bestandeskarte.gpkg")
-            embed_tbk_styles(str(stand_map), TBK_STAND_MAP_STYLES, project=project, feedback=feedback)
+            embed_tbk_styles(str(stand_map), TBK_STAND_MAP_STYLES, feedback=feedback)
 
         # --- Layout extent
         timer.step("Update layout extents")
