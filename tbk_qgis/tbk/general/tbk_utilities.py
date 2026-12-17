@@ -495,3 +495,79 @@ def write_tbk_gpkg_metadata(gpkg_path, version_line, algorithm_name, config_file
     except Exception as e:
         if feedback:
             feedback.pushWarning(f'Could not write TBk metadata to {gpkg_path}: {e}')
+
+
+# Styles of the TBk project template embedded into the output GeoPackages (embed_tbk_styles):
+# (layer name in TBk_Template.qgz, style name in the GeoPackage, description, use as default)
+TBK_STAND_MAP_STYLES = [
+    ('Oberhöhe (hdom [m])', 'TBk hdom', 'TBk: Oberhöhe hdom [m], TBk-Labels', True),
+    ('Nadelholzanteil (NH [%])', 'TBk NH', 'TBk: Nadelholzanteil NH [%], TBk-Labels', False),
+    ('Bestandesgrenzen', 'TBk Bestandesgrenzen', 'TBk: Bestandesgrenzen, TBk-Labels', False),
+    ('Bestandesgrenzen (gelb)', 'TBk Bestandesgrenzen gelb', 'TBk: Bestandesgrenzen gelb, TBk-Labels', False),
+    ('TBk Dauerwaldcode', 'TBk Dauerwaldcode', 'TBk: Dauerwaldcode (Phase), Labels', False),
+]
+TBK_LOCAL_DENSITY_STYLES = [
+    ('Lokale Dichtezonen', 'TBk lokale Dichtezonen', 'TBk: lokale Dichtezonen nach Klasse', True),
+]
+
+
+def tbk_template_path():
+    """The QGIS project template shipped with the plugin (resources/TBk_Template.qgz)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'resources', 'TBk_Template.qgz')
+
+
+def embed_tbk_styles(gpkg_path, styles, project=None, feedback=None):
+    """
+    Embed layer styles (symbology and labels) of the TBk project template into a GeoPackage (table
+    layer_styles), so QGIS shows the layer in the TBk style as soon as it is loaded on its own (drag and
+    drop, Add Layer): the style marked as default is applied, the others are listed under Layer
+    Properties > Style > Load Style > From database.
+    styles: list of (layer name in the project, style name, description, use as default), e.g.
+    TBK_STAND_MAP_STYLES. project: a loaded QgsProject to take the styles from (e.g. the result's
+    TBk_Project.qgz); default: the plugin template, read without resolving its layers.
+    Assumes one feature layer in the GeoPackage. Existing styles with the same name are replaced.
+    Never fails the run (only warns).
+    """
+    import sqlite3
+    from qgis.PyQt.QtXml import QDomDocument
+    try:
+        if project is None:
+            project = QgsProject()
+            flag = (Qgis.ProjectReadFlag.DontResolveLayers if hasattr(Qgis, 'ProjectReadFlag')
+                    else QgsProject.FlagDontResolveLayers)  # styles only, the template's data sources don't exist
+            if not project.read(tbk_template_path(), flag):
+                raise RuntimeError(f'cannot read {tbk_template_path()}')
+        connection = sqlite3.connect(gpkg_path)
+        try:
+            layer_name = connection.execute(
+                "SELECT table_name FROM gpkg_contents WHERE data_type = 'features'").fetchone()[0]
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'layer_styles'").fetchone():
+                # replace, not add: QGIS would keep both if a style of that name exists
+                connection.executemany("DELETE FROM layer_styles WHERE f_table_name = ? AND styleName = ?",
+                                       [(layer_name, style[1]) for style in styles])
+                connection.commit()
+        finally:
+            connection.close()
+        n_styles = 0
+        for project_layer_name, style_name, description, use_as_default in styles:
+            project_layers = project.mapLayersByName(project_layer_name)
+            if not project_layers:
+                if feedback:
+                    feedback.pushInfo(f'Style not embedded, layer not in the project: {project_layer_name}')
+                continue
+            document = QDomDocument()
+            project_layers[0].exportNamedStyle(document)
+            layer = QgsVectorLayer(f'{gpkg_path}|layername={layer_name}', layer_name, 'ogr')
+            ok, error = layer.importNamedStyle(document)
+            if not ok:
+                raise RuntimeError(f'{style_name}: {error}')
+            if hasattr(layer, 'saveStyleToDatabaseV2'):  # QGIS >= 3.40, saveStyleToDatabase is deprecated
+                layer.saveStyleToDatabaseV2(style_name, description, use_as_default, '')
+            else:
+                layer.saveStyleToDatabase(style_name, description, use_as_default, '')
+            n_styles += 1
+        if feedback:
+            feedback.pushInfo(f'Embedded {n_styles} TBk style(s) in {gpkg_path}')
+    except Exception as e:
+        if feedback:
+            feedback.pushWarning(f'Could not embed TBk styles in {gpkg_path}: {e}')

@@ -1037,6 +1037,11 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         QgsVectorFileWriter.writeAsVectorFormatV3(stands_all, path_stands_out, ctc,
                                                   getVectorSaveOptions('GPKG', 'utf-8'))
 
+        # styles of the TBk template in the outputs (shown when the files are loaded without the project)
+        log(f"[{elapsed()}] embed TBk styles in the outputs ...")
+        embed_tbk_styles(path_local_den_out, TBK_LOCAL_DENSITY_STYLES, feedback=feedback)
+        embed_tbk_styles(path_stands_out, TBK_STAND_MAP_STYLES, feedback=feedback)
+
         feedback.setProgress(100)
         log(f"Finished LocalDensities ({timedelta(seconds=round(time.time() - start_time))})")
         log("----------------------------")

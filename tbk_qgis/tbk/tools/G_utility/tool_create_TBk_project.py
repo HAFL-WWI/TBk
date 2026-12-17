@@ -42,7 +42,8 @@ from qgis.core import (
 
 from qgis.PyQt.QtCore import QCoreApplication
 
-from tbk_qgis.tbk.general.tbk_utilities import get_raster_metadata, SubprocessTimer, read_tbk_gpkg_metadata
+from tbk_qgis.tbk.general.tbk_utilities import get_raster_metadata, SubprocessTimer, read_tbk_gpkg_metadata, \
+    embed_tbk_styles, TBK_STAND_MAP_STYLES
 from tbk_qgis.tbk.tools.G_utility.tbk_qgis_processing_algorithm_toolsG import TBkProcessingAlgorithmToolG
 
 class TBkCreateProject(TBkProcessingAlgorithmToolG):
@@ -238,6 +239,13 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
                 lyr.setMetadata(gpkg_metadata[lyr.source()])
                 n_metadata_layers += 1
         feedback.pushInfo(f"> Layer metadata copied to {n_metadata_layers} layer(s)")
+
+        # --- Embed the project's stand map styles (hdom as default, with the TBk labels) into
+        # TBk_Bestandeskarte.gpkg, so the map also shows them when loaded without the project
+        stand_map = result_dir / "TBk_Bestandeskarte.gpkg"
+        if stand_map.exists():
+            timer.step("Embed styles in TBk_Bestandeskarte.gpkg")
+            embed_tbk_styles(str(stand_map), TBK_STAND_MAP_STYLES, project=project, feedback=feedback)
 
         # --- Layout extent
         timer.step("Update layout extents")
