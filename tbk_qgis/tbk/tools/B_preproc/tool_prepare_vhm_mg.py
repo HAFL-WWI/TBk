@@ -475,7 +475,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             # no context= (unlike sibling calls in this function): tmp_mg_aligned is os.remove()'d
             # mid-run in the del_tmp cleanup below - sharing the long-lived workflow context here
             # keeps a Windows file lock on it until the whole context is torn down, not just this
-            # call, causing a PermissionError on that later delete (see gotcha in tool_mainTBk_regionwise.py
+            # call, causing a PermissionError on that later delete (see gotcha in tool_mainTBk.py
             # / calculate_dg.py for the same pattern)
             processing.run("gdal:cliprasterbyextent", param, feedback=feedback, is_child_algorithm=True)
             # ... get corresponding extent
