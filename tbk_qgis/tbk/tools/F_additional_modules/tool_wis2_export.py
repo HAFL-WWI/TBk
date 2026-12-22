@@ -38,18 +38,22 @@ import processing
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
 
-DEFAULT_DIV_ID = 60
+DEFAULT_DIV_ID = 1
 
 
 def map_div_ids(values):
     """
     WIS.2 needs a numeric div_id, in TBk it can also be text (e.g. region names). Returns {value: number} for
     all non-empty values, and the part of it that had to be mapped: whole numbers are kept, all other values
-    get the next free number from 1 (sorted by name, without the default 60).
+    get the next free number from 1 (sorted by name). The default is left out if there are
+    also empty values, as these are exported with it.
     """
-    values = {v for v in values if v is not None and v != qgis.core.NULL and str(v).strip() != ''}
+    all_values = set(values)
+    values = {v for v in all_values if v is not None and v != qgis.core.NULL and str(v).strip() != ''}
     numbers = {v: int(float(v)) for v in values if re.fullmatch(r'\s*\d+(\.0+)?\s*', str(v))}
-    used = set(numbers.values()) | {DEFAULT_DIV_ID}
+    used = set(numbers.values())
+    if len(values) < len(all_values):
+        used.add(DEFAULT_DIV_ID)
     mapped = {}
     number = 1
     for v in sorted(values - set(numbers), key=str):
