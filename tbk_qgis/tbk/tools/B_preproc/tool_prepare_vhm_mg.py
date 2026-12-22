@@ -389,7 +389,14 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
         if mg_use and mg_input and (not os.path.splitext(mg_input)[1].lower() in (".tif", ".tiff", ".vrt")):
             raise QgsProcessingException("mg_input must be a TIFF file or a VRT file")
 
-        mask = str(self.parameterAsVectorLayer(parameters, self.MASK, context).source())
+        # path of the mask file: files are used as they are, 'selected features only', filtered and
+        # temporary layers are written to a temporary GeoPackage first
+        mask, mask_layer_name = self.parameterAsCompatibleSourceLayerPathAndLayerName(
+            parameters, self.MASK, context, ['gpkg', 'shp'], 'gpkg', feedback)
+        if mask_layer_name:
+            mask = f"{mask}|layername={mask_layer_name}"
+        if QgsVectorLayer(mask).featureCount() == 0:
+            raise QgsProcessingException("The polygon mask has no features (nothing selected?)")
 
         crs_mask = QgsVectorLayer(mask).crs()
         crs_vhm_input = QgsRasterLayer(vhm_input).crs()
