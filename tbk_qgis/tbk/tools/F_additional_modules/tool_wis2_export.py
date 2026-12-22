@@ -667,7 +667,7 @@ class TBkPostprocessWIS2Export(TBkProcessingAlgorithmToolF):
                     # try to read div_id from table, otherwise assign 1 as default
                     if field_div_id in f.fields().names():
                         value = f[field_div_id]
-                        if value is not None and not qgis.core.NULL:
+                        if value is not None and value != qgis.core.NULL:
                             xml_file.write(f'\t<div_id>{value}</div_id>\n')
                         else:
                             xml_file.write('\t<div_id>60</div_id>\n')

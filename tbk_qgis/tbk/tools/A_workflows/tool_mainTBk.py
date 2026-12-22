@@ -752,7 +752,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             if overwrite or not _step_output_done(local_density_output):
                 wf_log("-> local density (per region)")
                 ld_start = time.time()
-                _index_field(parameters['final_stand_map'], 'ID_meta', wf_log)
+                _index_field(parameters['final_stand_map'], 'div_id', wf_log)
                 ld_jobs = [{
                     'task': 'local_density', 'index': job['index'], 'total': job['total'],
                     'region_name': job['region_name'], 'region_root_dir': job['region_root_dir'],
@@ -1295,7 +1295,7 @@ def _local_density_window_buffer(ld_parameters):
 def _process_region_local_density(job, context, feedback, log_line):
     """
     Local densities of one region of «Generate BK» (job, see ld_jobs there): the region's
-    stands from the final stand map (ID_meta = region name, set by the region merge), the DG layers as a
+    stands from the final stand map (div_id = region name, set by the region merge), the DG layers as a
     window of the DG mosaic (result_dir/dg_layers) around these stands, so that the moving windows see
     the neighbour regions' pixels at the region border as in a run on the whole map. Then the unchanged
     «TBk postprocess local density» on this folder (regions/<R>/local_density, outputs in its
@@ -1325,14 +1325,14 @@ def _process_region_local_density(job, context, feedback, log_line):
         _mark_step_output_done(no_ld_marker, feedback)
         step(f"<- no local densities in region {region_name}: {reason}")
 
-    # --- the region's stands from the final stand map (exact match on ID_meta, not an ID prefix)
+    # --- the region's stands from the final stand map (exact match on div_id, not an ID prefix)
     stands = os.path.join(ld_root, ld_parameters['tbk_input_file'])
     src = gdal.OpenEx(job['final_stand_map'], gdal.OF_VECTOR)
     layer_name = src.GetLayer(0).GetName()
     src = None
     region_value = region_name.replace("'", "''")
     out = gdal.VectorTranslate(stands, job['final_stand_map'], format='GPKG', layers=[layer_name],
-                               layerName=layer_name, where=f"\"ID_meta\" = '{region_value}'")
+                               layerName=layer_name, where=f"\"div_id\" = '{region_value}'")
     if out is None:
         raise QgsProcessingException(f"Extracting the stands of region {region_name} failed")
     out = None

@@ -473,7 +473,7 @@ class TBkPrepareWIS2Export(TBkProcessingAlgorithmToolF):
         # Optional div_id: copy source field as "div_id"
         # =================================================
 
-        if div_id_source_field:
+        if div_id_source_field and div_id_source_field != "div_id":
             feedback.pushInfo(f"\ndiv_id: copying field '{div_id_source_field}' as 'div_id'")
             current = self._ensure_vector_layer(current, context)
 
@@ -507,7 +507,7 @@ class TBkPrepareWIS2Export(TBkProcessingAlgorithmToolF):
                 }, context=context, feedback=feedback, is_child_algorithm=True,
             )["OUTPUT"]
         else:
-            feedback.pushInfo("\ndiv_id: no source field selected, skipping")
+            feedback.pushInfo("\ndiv_id: no source field selected (or already div_id), skipping")
 
         # -------------------------------------------
         # Join / apply default (ForestSite, cc0 - 2)
