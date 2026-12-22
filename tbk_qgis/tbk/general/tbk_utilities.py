@@ -538,3 +538,68 @@ def write_tbk_gpkg_metadata(gpkg_path, version_line, algorithm_name, config_file
     except Exception as e:
         if feedback:
             feedback.pushWarning(f'Could not write TBk metadata to {gpkg_path}: {e}')
+
+
+# Layer styles embedded into the output GeoPackages (embed_tbk_styles), as versioned .qml files in
+# resources/styles (exported from the layers of TBk_Template.qgz, named in the comments, 2026-12-17):
+# (qml file, style name in the GeoPackage, description, use as default)
+TBK_STAND_MAP_STYLES = [
+    ('tbk_stands_hdom.qml', 'TBk hdom', 'TBk: Oberhöhe hdom [m], TBk-Labels', True),  # Oberhöhe (hdom [m])
+    ('tbk_stands_nh.qml', 'TBk NH', 'TBk: Nadelholzanteil NH [%], TBk-Labels', False),  # Nadelholzanteil (NH [%])
+    ('tbk_stands_boundaries.qml', 'TBk Bestandesgrenzen', 'TBk: Bestandesgrenzen, TBk-Labels', False),
+    ('tbk_stands_boundaries_yellow.qml', 'TBk Bestandesgrenzen gelb', 'TBk: Bestandesgrenzen gelb, TBk-Labels',
+     False),  # Bestandesgrenzen (gelb)
+    ('tbk_stands_dw_code.qml', 'TBk Dauerwaldcode', 'TBk: Dauerwaldcode (Phase), Labels', False),  # TBk Dauerwaldcode
+]
+TBK_LOCAL_DENSITY_STYLES = [
+    ('tbk_local_densities.qml', 'TBk lokale Dichtezonen', 'TBk: lokale Dichtezonen nach Klasse', True),
+]
+TBK_STYLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'resources', 'styles')
+
+
+def embed_tbk_styles(gpkg_path, styles, feedback=None):
+    """
+    Embed TBk layer styles (symbology and labels, .qml in resources/styles) into a GeoPackage (table
+    layer_styles), so QGIS shows the layer in the TBk style as soon as it is loaded on its own (drag and
+    drop, Add Layer): the style marked as default is applied, the others are listed under Layer
+    Properties > Style > Load Style > From database.
+    styles: list of (qml file, style name, description, use as default), e.g. TBK_STAND_MAP_STYLES.
+    Assumes one feature layer in the GeoPackage. Existing styles with the same name are replaced.
+    Never fails the run (only warns).
+    Note: QGIS writes GeoPackages in WAL mode; until QGIS closes the file, the styles can sit in the -wal
+    file next to it (a copy of the .gpkg alone made meanwhile misses them).
+    """
+    import sqlite3
+    try:
+        connection = sqlite3.connect(gpkg_path)
+        try:
+            layer_name = connection.execute(
+                "SELECT table_name FROM gpkg_contents WHERE data_type = 'features'").fetchone()[0]
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'layer_styles'").fetchone():
+                # replace, not add: QGIS would keep both if a style of that name exists
+                connection.executemany("DELETE FROM layer_styles WHERE f_table_name = ? AND styleName = ?",
+                                       [(layer_name, style[1]) for style in styles])
+                connection.commit()
+        finally:
+            connection.close()
+        n_styles = 0
+        for qml_file, style_name, description, use_as_default in styles:
+            qml_path = os.path.join(TBK_STYLES_DIR, qml_file)
+            if not os.path.isfile(qml_path):
+                if feedback:
+                    feedback.pushWarning(f'Style not embedded, file missing: {qml_path}')
+                continue
+            layer = QgsVectorLayer(f'{gpkg_path}|layername={layer_name}', layer_name, 'ogr')
+            message, ok = layer.loadNamedStyle(qml_path)
+            if not ok:
+                raise RuntimeError(f'{style_name}: {message}')
+            if hasattr(layer, 'saveStyleToDatabaseV2'):  # QGIS >= 3.40, saveStyleToDatabase is deprecated
+                layer.saveStyleToDatabaseV2(style_name, description, use_as_default, '')
+            else:
+                layer.saveStyleToDatabase(style_name, description, use_as_default, '')
+            n_styles += 1
+        if feedback:
+            feedback.pushInfo(f'Embedded {n_styles} TBk style(s) in {gpkg_path}')
+    except Exception as e:
+        if feedback:
+            feedback.pushWarning(f'Could not embed TBk styles in {gpkg_path}: {e}')
