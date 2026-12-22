@@ -116,6 +116,24 @@ def main(job_file):
     context.setProject(QgsProject.instance())
     feedback = PrintFeedback()
 
+    # GRASS/GDAL/native algorithms report only progress (no log lines, sometimes for hours): touch the
+    # heartbeat file on progress so the parent's stall watchdog sees the worker is alive
+    heartbeat = spec.get('heartbeat')
+    last_beat = [0.0]
+
+    def beat(_progress):
+        if time.time() - last_beat[0] > 30:
+            last_beat[0] = time.time()
+            try:
+                with open(heartbeat, 'a'):
+                    pass
+                os.utime(heartbeat, None)
+            except OSError:
+                pass
+
+    if heartbeat:
+        feedback.progressChanged.connect(beat)
+
     job = spec['job']
     start = time.time()
     print(f"Region {job['region_name']} ({job['index']}/{job['total']}), worker pid {os.getpid()}, "

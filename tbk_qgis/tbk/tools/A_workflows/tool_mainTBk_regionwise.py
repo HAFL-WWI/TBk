@@ -697,6 +697,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             if overwrite or not _step_output_done(local_density_output):
                 wf_log("-> local density (per region)")
                 ld_start = time.time()
+                _index_field(parameters['final_stand_map'], 'ID_meta', wf_log)
                 ld_jobs = [{
                     'task': 'local_density', 'index': job['index'], 'total': job['total'],
                     'region_name': job['region_name'], 'region_root_dir': job['region_root_dir'],
@@ -1355,11 +1356,47 @@ def _kill_process_tree(proc):
         pass
 
 
+def _index_field(gpkg_path, field, log_line):
+    """
+    Attribute index on field of the first layer of gpkg_path (if missing), so that each region's
+    where-filter on it does not scan the whole (CH: several GB) map. Not fatal if it fails.
+    """
+    try:
+        ds = gdal.OpenEx(gpkg_path, gdal.OF_VECTOR | gdal.OF_UPDATE)
+        layer_name = ds.GetLayer(0).GetName()
+        ds.ExecuteSQL(f'CREATE INDEX IF NOT EXISTS "idx_{layer_name}_{field}" ON "{layer_name}" ("{field}")')
+        ds = None
+    except Exception as e:
+        log_line(f"Attribute index on {field} of {gpkg_path} not created ({e}), continuing without")
+
+
+# stall watchdog of the worker processes: a worker without log output and without progress (heartbeat
+# file, touched by the worker whenever an algorithm reports progress) for this long is killed and
+# restarted (at most WORKER_MAX_ATTEMPTS starts per region). Override in hours with the environment
+# variable TBK_WORKER_STALL_TIMEOUT_H (0 = no watchdog).
+WORKER_STALL_TIMEOUT_S = 3 * 3600
+WORKER_MAX_ATTEMPTS = 2
+
+
+def _worker_activity(log_path, heartbeat):
+    """(log size, heartbeat mtime): changes while the worker writes log lines or reports progress."""
+    try:
+        size = os.path.getsize(log_path)
+    except OSError:
+        size = None
+    try:
+        beat = os.path.getmtime(heartbeat)
+    except OSError:
+        beat = None
+    return size, beat
+
+
 def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, wf_log, step_offset):
     """
     Process the regions in up to n_workers parallel worker processes (regionwise_worker.py: headless
     QGIS running _process_region for one region). Largest regions start first. Each worker writes its
-    output to regions/<R>/region_worker.log. A failing region does not stop the others.
+    output to regions/<R>/region_worker.log. A failing region does not stop the others. A worker without
+    log output or progress for WORKER_STALL_TIMEOUT_S is killed and retried once, then counted as failed.
     Returns the list of failed regions [(name, log path)], or None if cancelled (workers are killed).
     """
     python = _worker_python()
@@ -1374,6 +1411,10 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
 
     pending = sorted(region_jobs, key=lambda j: j['region_area_m2'], reverse=True)
     running = {}
+    attempts = {}  # region name -> number of starts
+    activity = {}  # region name -> [(log size, heartbeat mtime), time of the last change]
+    heartbeats = {}  # region name -> heartbeat file (touched by the worker on progress)
+    stall_timeout = float(os.environ.get('TBK_WORKER_STALL_TIMEOUT_H', WORKER_STALL_TIMEOUT_S / 3600)) * 3600
     n_done = 0
     failed = []
     start_time = time.time()
@@ -1388,29 +1429,60 @@ def _run_regions_parallel(region_jobs, worker_parameters, n_workers, feedback, w
             # start workers
             while pending and len(running) < n_workers:
                 job = pending.pop(0)
+                attempts[job['region_name']] = attempts.get(job['region_name'], 0) + 1
                 # region_worker.log for the region processing, region_worker_<task>.log for later tasks
                 suffix = f"_{job['task']}" if job.get('task', 'region') != 'region' else ''
                 job_file = os.path.join(job['region_root_dir'], f'region_worker{suffix}_job.json')
+                heartbeat = os.path.join(job['region_root_dir'], f'region_worker{suffix}.heartbeat')
                 with open(job_file, 'w', encoding='utf-8') as f:
                     json.dump({'job': job, 'parameters': worker_parameters,
                                'prefix_path': QgsApplication.prefixPath(), 'plugin_root': plugin_root,
-                               'sys_path': sys.path, 'parent_pid': os.getpid()}, f, indent=1, default=str)
+                               'sys_path': sys.path, 'parent_pid': os.getpid(), 'heartbeat': heartbeat},
+                              f, indent=1, default=str)
                 log_path = os.path.join(job['region_root_dir'], f'region_worker{suffix}.log')
-                log_file = open(log_path, 'w', encoding='utf-8')
+                # a retry appends to the log of the stalled attempt
+                log_file = open(log_path, 'w' if attempts[job['region_name']] == 1 else 'a', encoding='utf-8')
+                if attempts[job['region_name']] > 1:
+                    log_file.write(f"\n=== Retry {attempts[job['region_name']]} (previous attempt stalled) ===\n")
+                    log_file.flush()
                 proc = subprocess.Popen([python, worker_script, job_file], stdout=log_file,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
                                         cwd=job['region_root_dir'], **popen_kwargs)
                 running[job['region_name']] = (proc, job, time.time(), log_file, log_path)
+                heartbeats[job['region_name']] = heartbeat
+                activity[job['region_name']] = [_worker_activity(log_path, heartbeat), time.time()]
                 wf_log(f"-> Region {job['region_name']} ({job['index']}/{job['total']}) started "
-                       f"(worker pid {proc.pid}, log {log_path})")
+                       f"(worker pid {proc.pid}, log {log_path}"
+                       + (f", attempt {attempts[job['region_name']]}" if attempts[job['region_name']] > 1 else "")
+                       + ")")
 
             # collect finished workers
             for name, (proc, job, start, log_file, log_path) in list(running.items()):
                 returncode = proc.poll()
                 if returncode is None:
-                    continue
-                log_file.close()
-                del running[name]
+                    # stall watchdog: a worker without log output and without progress for
+                    # WORKER_STALL_TIMEOUT_S hangs (e.g. GRASS v.generalize): kill it and retry once
+                    # (it resumes from the .done markers), then count the region as failed
+                    state = _worker_activity(log_path, heartbeats[name])
+                    if state != activity[name][0]:
+                        activity[name] = [state, time.time()]
+                        continue
+                    if not stall_timeout or time.time() - activity[name][1] < stall_timeout:
+                        continue
+                    _kill_process_tree(proc)
+                    log_file.close()
+                    del running[name]
+                    stalled = str(timedelta(seconds=round(time.time() - activity[name][1])))
+                    if attempts[name] < WORKER_MAX_ATTEMPTS:
+                        feedback.pushWarning(f"Region {name}: worker stalled (no log output or progress for {stalled}), "
+                                             f"killed, retrying. Log: {log_path}")
+                        wf_log(f"<- Region {name} STALLED (no log output or progress for {stalled}), retrying")
+                        pending.insert(0, job)
+                        continue
+                    returncode = 'stalled'
+                else:
+                    log_file.close()
+                    del running[name]
                 region_elapsed = str(timedelta(seconds=round(time.time() - start)))
                 if returncode == 0:
                     n_done += 1
