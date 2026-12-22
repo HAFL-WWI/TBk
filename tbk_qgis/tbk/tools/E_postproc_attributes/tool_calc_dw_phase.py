@@ -43,6 +43,7 @@ from qgis.core import (QgsFeature,
                        QgsProviderRegistry,
                        QgsVectorDataProvider,
                        QgsVectorLayer)
+from tbk_qgis.tbk.general.tbk_utilities import warn_missing_nh
 from tbk_qgis.tbk.tools.E_postproc_attributes.calculate_dw_phase import REQUIRED_FIELDS, calc_dw_phase
 from tbk_qgis.tbk.tools.E_postproc_attributes.tbk_qgis_processing_algorithm_toolsE import TBkProcessingAlgorithmToolE
 from tbk_qgis.tbk.tools.F_additional_modules.tool_OS_change import _TBkStylePostProcessor
@@ -176,10 +177,13 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
         n_extra = len(out_fields) - len(source.fields())
 
         total = source.featureCount() or 1
+        n_missing_nh = 0
         for i, feat in enumerate(source.getFeatures()):
             if feedback.isCanceled():
                 break
-            phase, abc = calc_dw_phase(*[_value(feat, idx) for idx in idx_in])
+            values = [_value(feat, idx) for idx in idx_in]
+            n_missing_nh += values[REQUIRED_FIELDS.index('NH')] is None
+            phase, abc = calc_dw_phase(*values)
             attrs = feat.attributes() + [None] * n_extra
             attrs[idx_phase] = phase
             attrs[idx_abc] = abc
@@ -189,6 +193,7 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
             sink.addFeature(out_feat, QgsFeatureSink.FastInsert)
             feedback.setProgress(i / total * 100)
 
+        warn_missing_nh(n_missing_nh, total, self.DW_PHASE_FIELD, feedback)
         return dest_id
 
     def _process_in_place(self, layer, new_fields, feedback):
@@ -218,10 +223,13 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
         request = QgsFeatureRequest().setFlags(QgsFeatureRequest.NoGeometry).setSubsetOfAttributes(idx_in)
         changes = {}
         total = edit_layer.featureCount() or 1
+        n_missing_nh = 0
         for i, feat in enumerate(edit_layer.getFeatures(request)):
             if feedback.isCanceled():
                 break
-            phase, abc = calc_dw_phase(*[_value(feat, idx) for idx in idx_in])
+            values = [_value(feat, idx) for idx in idx_in]
+            n_missing_nh += values[REQUIRED_FIELDS.index('NH')] is None
+            phase, abc = calc_dw_phase(*values)
             changes[feat.id()] = {idx_phase: phase, idx_abc: abc}
             feedback.setProgress(i / total * 100)
 
@@ -229,6 +237,8 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
             raise QgsProcessingException("Could not write DW_Phase values to input layer.")
         feedback.pushInfo(f"Wrote {self.DW_PHASE_FIELD}/{self.DW_PHASE_ABC_FIELD} in place for {len(changes)} "
                           f"features: {layer.source()}")
+
+        warn_missing_nh(n_missing_nh, total, self.DW_PHASE_FIELD, feedback)
 
         # the project layer has to pick up the new fields, done in postProcessAlgorithm() (main thread)
         self._in_place_layer = layer
@@ -274,7 +284,8 @@ class TBkCalculateDWPhaseAlgorithm(TBkProcessingAlgorithmToolE):
                 '1 Nachwuchsförderung, 2 Strukturierung, 3 Gleichgewicht, 4 Struktur geht verloren (zuviel MS), '
                 '5 Struktur geht verloren (zuwenig OS)\n'
                 '- DW_Phase_abc: a/b/c hdom stage (phases 0-5 only)\n'
-                'hdom thresholds depend on NH/LH (NH > 50%) and vegetation height zone (VegZone_Code).\n\n'
+                'hdom thresholds depend on NH/LH (NH > 50%) and vegetation height zone (VegZone_Code). '
+                'Stands without NH (NULL) use the LH thresholds (with a warning).\n\n'
                 'In place: the fields are added to (or overwritten in) the input file itself, no new output '
                 'file. The input layer must not be in edit mode.\n'
                 'Write .qml: copies the bundled style next to the output (<output>.qml, or '
