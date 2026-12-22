@@ -372,10 +372,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
         gdal_create_options = self.parameterAsString(parameters, self.GDAL_CREATE_OPTIONS, context)
 
         mg_NA_replacement_value = self.parameterAsInt(parameters, self.MG_NA_replacement_value, context)
-        if mg_NA_replacement_value:
-            mg_NA_replacement = True
-        else:
-            mg_NA_replacement = False
+        # empty = no replacement, 0 is a valid value
+        mg_NA_replacement = parameters.get(self.MG_NA_replacement_value) is not None
 
         # # input
         vhm_input = str(self.parameterAsRasterLayer(parameters, self.VHM_INPUT, context).source())
@@ -597,7 +595,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
 
         # get pixel-resolution of VHM input
         param = {'INPUT': vhm_input, 'BAND': None}
-        vhm_input_properties = processing.run("native:rasterlayerproperties", param)
+        vhm_input_properties = processing.run("native:rasterlayerproperties", param, feedback=feedback, is_child_algorithm=True)
         res_vhm_input = vhm_input_properties['PIXEL_HEIGHT']
         # print("resolution of VHM input:")
         # print(res_vhm_input)
@@ -624,7 +622,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 'EXTRA': '',
                 'OUTPUT': tmp_vhm_clipped
             }
-            processing.run("gdal:cliprasterbyextent", param)
+            processing.run("gdal:cliprasterbyextent", param, feedback=feedback, is_child_algorithm=True)
             vhm_input = tmp_vhm_clipped
 
         if vhm_convert_to_byte:
@@ -666,7 +664,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 'CREATE_OPTIONS': None,
                 'OUTPUT': tmp_vhm_na_replaced
             }
-            processing.run("native:fillnodata", param)
+            processing.run("native:fillnodata", param, feedback=feedback, is_child_algorithm=True)
             vhm_input = tmp_vhm_na_replaced
 
         if mask_vhm:
@@ -761,7 +759,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                     'TARGET_EXTENT': get_raster_extent(vhm_10m),
                     'TARGET_EXTENT_CRS': None,
                     'MULTITHREADING': False,
-                    'EXTRA': f'{gdal_co_to_extra(gdal_create_options)} -co BIGTIFF=YES',
+                    'EXTRA': '',
                     'OUTPUT': tmp_mg_aligned
                 }
                 # no context=: tmp_mg_aligned is os.remove()'d mid-run below (del_tmp cleanup).
@@ -783,7 +781,7 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                     'CREATE_OPTIONS': None,
                     'OUTPUT': tmp_mg_na_replaced
                 }
-                processing.run("native:fillnodata", param)
+                processing.run("native:fillnodata", param, feedback=feedback, is_child_algorithm=True)
                 tmp_mg_aligned = tmp_mg_na_replaced
 
             if mg_rescale_factor != 1.0:
@@ -963,8 +961,6 @@ Notes:
 <p>integer: default 255</p>
 <h3>Replacement of VHM NoData</h3>
 <p>Check box: default False.</p>
-<h3>Value for replacement of VHM NoData</h3>
-<p>integer: default 0</p>
 <h3>Rescale Forest mixture degree values ...</h3>
 <p>integer: default 100</p>
 <h3>Create Binary mixture degree layer ...</h3>
