@@ -103,8 +103,8 @@ class TBkVEstimate(TBkProcessingAlgorithmToolF):
 
         if not key_path:
             # No file provided — use default from plugin directory
-            plugin_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # tbk_qgis root
-            key_path = os.path.join(plugin_dir, 'tbk', 'postproc', 'resources', 'VolumeEstimation_Stratification_FR.csv')
+            plugin_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))  # tbk_qgis/tbk
+            key_path = os.path.join(plugin_dir, 'resources', 'volume_estimation', 'VolumeEstimation_Stratification_FR.csv')
             feedback.pushInfo(f"Using default Volume Estimator from: {key_path}")
         else:
             feedback.pushInfo(f"Using user-specified Volume Estimator: {key_path}")
