@@ -63,7 +63,7 @@ def add_coniferous_proportion(working_root,
     if coniferous_raster == 'null' or coniferous_raster == None:
         timer.step("No coniferous raster found.")
         timer.finish()
-        return
+        return stands_dg_copy
 
     timer.step("calc mean coniferous proportion...")
 

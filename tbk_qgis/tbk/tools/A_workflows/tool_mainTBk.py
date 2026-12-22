@@ -485,7 +485,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
             step_start = time.time()
             processing.run("TBk:TBk postprocess local density", {
                 'path_tbk_input': result_dir,
-                'mg_use': True,
+                'mg_use': bool(parameters["coniferous_raster"]),
                 'mg_input': parameters["coniferous_raster"],
                 'tbk_input_file': 'TBk_Bestandeskarte.gpkg', 'output_suffix': '',
                 'table_density_classes': [1, 85, 100, 7, 2, 60, 85, 14, 3, 40, 60, 14, 4, 25, 40, 14, 5, 0, 25, 7, 12, 60,
