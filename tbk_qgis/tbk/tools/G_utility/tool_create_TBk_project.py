@@ -223,6 +223,11 @@ class TBkCreateProject(TBkProcessingAlgorithmToolG):
         replace_layer("Nadelholzanteil (WMG) 10m", files["coniferous_raster"])
         replace_layer("Nadelholzanteil (WMG) 10m binär", files["coniferous_raster_for_classification"])
         replace_layer("Differenz hdom <> VHM 10m", files["diff_hdom_vhm"])
+        # not calculated (calc_hdom_diff = False): drop the layer instead of leaving the template's source
+        if not files["diff_hdom_vhm"]:
+            for lyr in project.mapLayersByName("Differenz hdom <> VHM 10m"):
+                feedback.pushInfo(f"> Layer removed (no diff_hdom_vhm.tif): {lyr.name()}")
+                project.removeMapLayer(lyr.id())
 
         # --- Layer metadata (TBk version, parameters) from the stand map GeoPackage, see
         # write_tbk_gpkg_metadata. The template stores its own (empty) metadata per layer, which would

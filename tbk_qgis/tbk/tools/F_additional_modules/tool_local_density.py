@@ -87,6 +87,8 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
     SAVE_UNCLIPPED = "save_unclipped"
     # grid cell size for grouping stands (km)
     GRID_CELL_SIZE = "grid_cell_size"
+    # embed the TBk layer styles in the outputs (boolean, hidden: False if a workflow merges the outputs first)
+    EMBED_STYLES = "embed_styles"
 
     def initAlgorithm(self, config):
         """
@@ -244,6 +246,10 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
         )
         parameter.setMetadata({'widget_wrapper': {'decimals': 3}})
         self.addAdvancedParameter(parameter)
+
+        # embed the TBk layer styles in the outputs (boolean, not shown in the dialog)
+        self._add_hidden_parameter(QgsProcessingParameterBoolean(
+            self.EMBED_STYLES, self.tr("Embed TBk layer styles in the outputs"), defaultValue=True))
 
     def processAlgorithm(self, parameters, context, feedback):
         """
@@ -1038,9 +1044,10 @@ class TBkPostprocessLocalDensity(TBkProcessingAlgorithmToolF):
                                                   getVectorSaveOptions('GPKG', 'utf-8'))
 
         # TBk styles (resources/styles) in the outputs, shown when the files are loaded without the project
-        log(f"[{elapsed()}] embed TBk styles in the outputs ...")
-        embed_tbk_styles(path_local_den_out, TBK_LOCAL_DENSITY_STYLES, feedback=feedback)
-        embed_tbk_styles(path_stands_out, TBK_STAND_MAP_STYLES, feedback=feedback)
+        if self.parameterAsBool(parameters, self.EMBED_STYLES, context):
+            log(f"[{elapsed()}] embed TBk styles in the outputs ...")
+            embed_tbk_styles(path_local_den_out, TBK_LOCAL_DENSITY_STYLES, feedback=feedback)
+            embed_tbk_styles(path_stands_out, TBK_STAND_MAP_STYLES, feedback=feedback)
 
         feedback.setProgress(100)
         log(f"Finished LocalDensities ({timedelta(seconds=round(time.time() - start_time))})")
