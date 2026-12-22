@@ -98,7 +98,7 @@ params = {
     'output_root': f'{tbk_path}/data/tbk_test_output',
     'vegZoneDefault': 2, 'vegZoneLayer': None, 'vegZoneLayerField': '',
     'forestSiteDefault': '', 'forestSiteLayer': None, 'forestSiteLayerField': '',
-    'useConiferousRasterForClassification': True, 'logfile_name': 'tbk_processing.log',
+    'logfile_name': 'tbk_processing.log',
     'description': 'TBk dataset', 'min_tol': 0.1, 'max_tol': 0.1, 'min_corr': 4,
     'max_corr': 4, 'min_valid_cells': 0.5, 'min_cells_per_stand': 10,
     'min_cells_per_pure_stand': 30, 'vhm_min_height': 0, 'vhm_max_height': 60,

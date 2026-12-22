@@ -72,8 +72,6 @@ logfile_name = "tbk_processing.log"
 # (for details see run_stand_classification function)
 # Short description
 description = "TBk dataset"
-# Need to use the coniferous raster for classification
-useConiferousRasterForClassification = true
 # Relative min tolerance
 min_tol = 0.1
 # Relative max tolerance
