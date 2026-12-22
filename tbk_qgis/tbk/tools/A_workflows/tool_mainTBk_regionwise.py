@@ -43,9 +43,9 @@ from datetime import timedelta
 ogr.UseExceptions()  # To avoid warnings, though this isn't necessary in future versions.
 
 
-class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
+class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
     """
-    todo
+    Generate BK: the complete TBk workflow, for the whole perimeter or per region (fieldname_region).
     """
     REQUIRED_GRASS_ALGORITHMS = ("v.generalize",)
 
@@ -121,8 +121,8 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('calc_local_density', "Calculate local densities (can take a while)",
-                                                  defaultValue=True)
-        self._add_advanced_parameter(parameter)
+                                                  defaultValue=False)
+        self.addParameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('calc_hdom_diff',
                                                   "Calculate hdom/VHM difference raster (diff_hdom_vhm) and "
@@ -249,9 +249,9 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # Write the resolved workflow parameters (including any config_file overrides applied
         # above, and with layer parameters resolved to their source paths) as a TOML file in
         # the run's bk_process_dir, so the full run - not just individual steps - has a
-        # persisted record of what was actually used. Named distinctly from "input_config.txt"
-        # (see tool_mainTBk.py) for consistency, even though per-region child steps here write
-        # into their own region subdirectories, not this bk_process_dir.
+        # persisted record of what was actually used. Named distinctly from "input_config.txt":
+        # without regions, child steps (stand delineation, simplify & clean) share this
+        # bk_process_dir and write their own input_config.txt into it.
         try:
             write_dict_to_toml_file(self._extract_context_params(parameters, context).__dict__, bk_process_dir,
                                     file_name="workflow_input_config.txt",
@@ -810,7 +810,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         """
         Returns a new algorithm instance
         """
-        return TBkAlgorithmRegionwise()
+        return TBkAlgorithmMainWorkflow()
 
     def name(self):
         """
@@ -820,7 +820,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         lowercase alphanumeric characters only and no spaces or other
         formatting characters.
         """
-        return 'Generate BK Regionwise'
+        return 'Generate BK'
 
     def shortHelpString(self):
         """
@@ -981,7 +981,7 @@ def _build_small_region_stand_map(perimeter_layer, geom, region_area_m2, vhm_10m
 
 def _process_region(job, parameters, context, feedback, log_line):
     """
-    Processing of one region of «Generate BK Regionwise» (stand delineation chain or small region fast
+    Processing of one region of «Generate BK» (stand delineation chain or small region fast
     path, crown coverage, coniferous proportion, hdom diff), from the perimeter files prepared by the
     main workflow (job, see region_jobs there). Runs in the main process (n_workers = 1) or in a worker
     process (regionwise_worker.py), so it may only depend on the job, the parameters (JSON-serializable
@@ -1269,7 +1269,7 @@ def _process_region(job, parameters, context, feedback, log_line):
     region_log("-------------------------------")
 
 
-# parameters of «TBk postprocess local density» in Generate BK Regionwise
+# parameters of «TBk postprocess local density» in Generate BK
 LOCAL_DENSITY_PARAMETERS = {
     'tbk_input_file': 'TBk_Bestandeskarte.gpkg', 'output_suffix': '',
     'table_density_classes': [1, 85, 100, 7, 2, 60, 85, 14, 3, 40, 60, 14, 4, 25, 40, 14, 5, 0, 25, 7, 12, 60,
@@ -1294,7 +1294,7 @@ def _local_density_window_buffer(ld_parameters):
 
 def _process_region_local_density(job, context, feedback, log_line):
     """
-    Local densities of one region of «Generate BK Regionwise» (job, see ld_jobs there): the region's
+    Local densities of one region of «Generate BK» (job, see ld_jobs there): the region's
     stands from the final stand map (ID_meta = region name, set by the region merge), the DG layers as a
     window of the DG mosaic (result_dir/dg_layers) around these stands, so that the moving windows see
     the neighbour regions' pixels at the region border as in a run on the whole map. Then the unchanged

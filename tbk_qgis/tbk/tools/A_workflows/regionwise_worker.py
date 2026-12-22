@@ -1,5 +1,5 @@
 """
-Worker process of «Generate BK Regionwise» with n_workers > 1 (see _run_regions_parallel in
+Worker process of «Generate BK» with n_workers > 1 (see _run_regions_parallel in
 tool_mainTBk_regionwise.py): starts a headless QGIS, registers the TBk and GRASS providers and processes
 one region with _process_region() (or, for job['task'] == 'local_density', its local densities with
 _process_region_local_density()).

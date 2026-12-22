@@ -9,7 +9,7 @@
 #
 # Usage (from the repo root, test data in data/, output gitignored in data/tbk_test_output/):
 #   cmd //c "C:\OSGeo4W\bin\python-qgis-ltr_with_processing_and_grass.bat" tbk_qgis\test\run_tbk_gui_style.py
-#       [--alg "TBk:Generate BK Regionwise"] [--plugin-root <folder containing tbk_qgis>] [--out <output root>]
+#       [--regions] [--plugin-root <folder containing tbk_qgis>] [--out <output root>]
 # --plugin-root: test e.g. the deployed copy (%APPDATA%/QGIS/QGIS3/profiles/default/python/plugins)
 # instead of the working tree.
 # 26.11.2026
@@ -22,7 +22,8 @@ import sys
 
 repo = pathlib.Path(__file__).resolve().parents[2].as_posix()
 parser = argparse.ArgumentParser()
-parser.add_argument('--alg', default='TBk:Generate BK', help="'TBk:Generate BK' or 'TBk:Generate BK Regionwise'")
+parser.add_argument('--alg', default='TBk:Generate BK', help='algorithm id')
+parser.add_argument('--regions', action='store_true', help='test perimeter with 3 regions (fieldname_region)')
 parser.add_argument('--plugin-root', default=repo, help='folder that contains tbk_qgis (default: this repo)')
 parser.add_argument('--out', default=f'{repo}/data/tbk_test_output', help='output_root')
 args = parser.parse_args()
@@ -69,7 +70,7 @@ params = {
     'config_file': '', 'vegZoneDefault': 2, 'vegZoneLayer': None, 'vegZoneLayerField': '',
     'forestSiteDefault': '', 'forestSiteLayer': None, 'forestSiteLayerField': '',
 }
-if 'Regionwise' in args.alg:
+if args.regions:
     params.update(perimeter=f'{repo}/data/basedata/waldmaske_hafl_regions3_example.gpkg', fieldname_region='region')
 
 alg = QgsApplication.processingRegistry().createAlgorithmById(args.alg)

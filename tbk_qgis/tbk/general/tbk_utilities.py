@@ -51,7 +51,7 @@ class SubprocessTimer:
     Timed, indented "Start <label> / ---- / [<tag> elapsed] step ... / Finished <label>
     (elapsed) / ----" block for a verbose subprocess, printed to `feedback` (Processing panel)
     and, if given, a Python `log`ger - so a long-running subprocess (e.g. CreateProject, local
-    density, a region within Generate BK Regionwise) reads as a distinct, self-contained block
+    density, a region within Generate BK) reads as a distinct, self-contained block
     within the enclosing workflow's own [W ...]-tagged timeline, rather than an undifferentiated
     stream of messages. `tag` distinguishes this block's own elapsed-time lines from the
     workflow's and from other subprocesses' (e.g. "R" for a region, "C" for CreateProject).

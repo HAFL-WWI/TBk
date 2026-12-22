@@ -233,7 +233,7 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         here for a given context wins and stamps its resolved log path onto it; every later call
         sharing that context reuses that path unconditionally, even if it would otherwise
         compute a different one. Without this, a nested call whose own working_root differs from
-        the run's (e.g. Generate BK Regionwise's per-region calls, each under their own
+        the run's (e.g. Generate BK's per-region calls, each under their own
         bk_process/regions/<X>/ subdirectory) would silently steal the shared root-logger file
         handler for its own duration, scattering the enclosing run's log lines across multiple
         per-region files instead of one consolidated log (found 2026-09-04). Callers that don't

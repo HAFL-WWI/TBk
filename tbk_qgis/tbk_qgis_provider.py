@@ -36,8 +36,7 @@ from PyQt5.QtGui import *
 from tbk_qgis.tbk.general.tbk_version_info import format_short_version
 
 
-from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk import TBkAlgorithmMainWorkflow
-from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk_regionwise import TBkAlgorithmRegionwise
+from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk_regionwise import TBkAlgorithmMainWorkflow
 from tbk_qgis.tbk.tools.B_preproc.tool_prepare_vhm_mg import TBkPrepareVhmMgAlgorithm
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_stand_delineation_algorithm import TBkStandDelineationAlgorithm
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_simplify_and_clean import TBkSimplifyAndCleanAlgorithm
@@ -95,7 +94,6 @@ class TBkProvider(QgsProcessingProvider):
         """
         # [grpID: a]    grpName: Main Workflows
         self.addAlgorithm(TBkAlgorithmMainWorkflow())
-        self.addAlgorithm(TBkAlgorithmRegionwise())
         # [grpID: b]    grpName: Preprocessing
         self.addAlgorithm(TBkPrepareVhmMgAlgorithm())
         # [grpID: c]    grpName: Stand Delineation (Core)
