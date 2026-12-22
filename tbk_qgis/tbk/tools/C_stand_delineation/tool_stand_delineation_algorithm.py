@@ -107,7 +107,7 @@ class TBkStandDelineationAlgorithm(TBkProcessingAlgorithmToolC):
 
         # Config file containing all parameter key-value pairs
         self.addParameter(QgsProcessingParameterFile(self.CONFIG_FILE,
-                                                     'Configuration file to set the algorithm parameters. The below '
+                                                     'Configuration file to set the algorithm parameters.\nThe below '
                                                      'non-optional parameters must still be set but will not be used.',
                                                      optional=True))
 

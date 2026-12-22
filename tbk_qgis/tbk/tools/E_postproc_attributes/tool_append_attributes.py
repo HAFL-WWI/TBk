@@ -95,7 +95,7 @@ class TBkAppendStandAttributesAlgorithm(TBkProcessingAlgorithmToolE):
 
         # Fields for Vegetation Zone
         self._add_advanced_parameter(QgsProcessingParameterNumber(self.VEGZONE_DEFAULT, self.tr(
-            "Vegetation Zone default (Code). Will be applied if no vegetation zone can be assigned from VegZone layer."
+            "Vegetation Zone default (Code).\nWill be applied if no vegetation zone can be assigned from VegZone layer."
             "\n1 - hyperinsubric, 2/3 - colline /with beech, 4 - submontane, "
             "\n5 - lower montane, 6 - upper montane, 8 - high montane, 9 - sub alpine"
         ), type=QgsProcessingParameterNumber.Integer, defaultValue=2))

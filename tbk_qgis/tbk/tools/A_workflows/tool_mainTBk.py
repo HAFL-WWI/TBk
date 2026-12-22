@@ -110,8 +110,8 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 
         self.addParameter(
             QgsProcessingParameterField('fieldname_region',
-                                        'Region field in the perimeter layer: each unique name/ID is processed '
-                                        'separately (leave empty to process the whole perimeter at once)',
+                                        'Region field in the perimeter layer: each region is processed separately'
+                                        '\n(leave empty to process the whole perimeter at once)',
                                         type=QgsProcessingParameterField.Any,
                                         parentLayerParameterName='perimeter', allowMultiple=False,
                                         optional=True))
@@ -131,23 +131,21 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('simplify_small_regions',
-                                                  "Simplify processing for small regions (skip stand delineation "
-                                                  "for regions below 'thresh_small_region' and attribute the "
-                                                  "whole region perimeter as a single stand instead: estimated hdom "
-                                                  "and hmax as the highest VHM10m pixel in the region)",
+                                                  "Treat small regions as a single stand (faster)",
                                                   defaultValue=False)
+        parameter.setHelp("Regions below the area threshold skip the stand delineation: the whole region becomes "
+                          "one stand, with an estimated hdom and the highest VHM 10m pixel as hmax.")
         self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterNumber('thresh_small_region',
-                                                 "Area threshold (m2) below which a region is treated as a single "
-                                                 "stand when 'simplify_small_regions' is enabled",
+                                                 "Area threshold for small regions [m2]",
                                                  type=QgsProcessingParameterNumber.Double,
                                                  defaultValue=1000.0, minValue=0.0)
         self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterNumber('n_workers',
-                                                 "Number of regions processed in parallel (worker processes; "
-                                                 "each needs RAM for its region, see help)",
+                                                 "Number of regions processed in parallel"
+                                                 "\n(each needs RAM for its region, see help)",
                                                  type=QgsProcessingParameterNumber.Integer,
                                                  defaultValue=1, minValue=1)
         parameter.setHelp("1 = all regions one after the other in this process. With more workers, each "
@@ -840,7 +838,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
 <h3>Regions (advanced)</h3>
 <ul>
 <li><b>Number of regions processed in parallel</b>: faster, but each worker needs the memory of its region. Start low.</li>
-<li><b>Simplify processing for small regions</b>: regions below the area threshold become a single stand.</li>
+<li><b>Treat small regions as a single stand</b>: regions below the area threshold skip the stand delineation.</li>
 </ul>
 
 <h3>Outputs</h3>
