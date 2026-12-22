@@ -186,11 +186,22 @@ def os_remove_graceful(file_path):
 
 # Function that deletes an existing Geotiff
 def delete_raster(raster):
-    data = gdal.Open(raster, gdal.GA_ReadOnly)
-    driver = data.GetDriver()
-    data = None
+    try:
+        data = gdal.Open(raster, gdal.GA_ReadOnly)
+        driver = data.GetDriver()
+        data = None
+        if os.path.exists(raster):
+            driver.Delete(raster)
+    except (RuntimeError, AttributeError):
+        pass  # file in use, or incomplete (e.g. from a cancelled run) and not readable for GDAL
     if os.path.exists(raster):
-        driver.Delete(raster)
+        try:
+            os.remove(raster)
+        except OSError:
+            raise QgsProcessingException(
+                f"Cannot delete or overwrite the existing file:\n{raster}\n"
+                "Maybe it is open in QGIS or in another program? Remove the layer from the QGIS project "
+                "(or close the other program) and try again, or choose another output folder.") from None
 
 
 # Function that deletes an existing Geopackage
