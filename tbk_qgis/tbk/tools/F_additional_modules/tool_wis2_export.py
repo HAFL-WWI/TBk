@@ -28,6 +28,7 @@
 __revision__ = '$Format:%H$'
 
 import qgis.core
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -36,6 +37,28 @@ import processing
 
 from tbk_qgis.tbk.general.tbk_utilities import *
 from tbk_qgis.tbk.tools.F_additional_modules.tbk_qgis_processing_algorithm_toolsF import TBkProcessingAlgorithmToolF
+
+DEFAULT_DIV_ID = 60
+
+
+def map_div_ids(values):
+    """
+    WIS.2 needs a numeric div_id, in TBk it can also be text (e.g. region names). Returns {value: number} for
+    all non-empty values, and the part of it that had to be mapped: whole numbers are kept, all other values
+    get the next free number from 1 (sorted by name, without the default 60).
+    """
+    values = {v for v in values if v is not None and v != qgis.core.NULL and str(v).strip() != ''}
+    numbers = {v: int(float(v)) for v in values if re.fullmatch(r'\s*\d+(\.0+)?\s*', str(v))}
+    used = set(numbers.values()) | {DEFAULT_DIV_ID}
+    mapped = {}
+    number = 1
+    for v in sorted(values - set(numbers), key=str):
+        while number in used:
+            number += 1
+        mapped[v] = number
+        used.add(number)
+    return {**numbers, **mapped}, mapped
+
 
 class TBkPostprocessWIS2Export(TBkProcessingAlgorithmToolF):
     """
@@ -368,6 +391,18 @@ class TBkPostprocessWIS2Export(TBkProcessingAlgorithmToolF):
                 f"Provided field \'{field_div_id}\' not found and won't be used for forest region ID - using default div_id (if not found assigns 1 to all stands).")
             field_div_id = "div_id"
 
+        # WIS.2 needs numbers: map text values (e.g. region names) to numbers
+        div_ids = {}
+        div_id_index = stands_layer.fields().indexFromName(field_div_id)
+        if div_id_index != -1:
+            div_ids, mapped_div_ids = map_div_ids(stands_layer.uniqueValues(div_id_index))
+            if mapped_div_ids:
+                mapping_text = ", ".join(f"'{v}' = {number}" for v, number in mapped_div_ids.items())
+                message = (f"WIS.2 needs a numeric div_id, but field '{field_div_id}' contains text. "
+                           f"Exported as: {mapping_text}")
+                print(message)
+                feedback.pushWarning(message)
+
         for i, field_name in enumerate(vegzone_fields):
             if stands_layer.fields().indexFromName(field_name) == -1:
                 if i == 0:
@@ -666,14 +701,10 @@ class TBkPostprocessWIS2Export(TBkProcessingAlgorithmToolF):
 
                     # try to read div_id from table, otherwise assign 1 as default
                     if field_div_id in f.fields().names():
-                        value = f[field_div_id]
-                        if value is not None and value != qgis.core.NULL:
-                            xml_file.write(f'\t<div_id>{value}</div_id>\n')
-                        else:
-                            xml_file.write('\t<div_id>60</div_id>\n')
+                        xml_file.write(f'\t<div_id>{div_ids.get(f[field_div_id], DEFAULT_DIV_ID)}</div_id>\n')
                     else:
                         # field does not exist at all → use default
-                        xml_file.write('\t<div_id>60</div_id>\n')
+                        xml_file.write(f'\t<div_id>{DEFAULT_DIV_ID}</div_id>\n')
 
                     # try to read vegone_code 0/1/2 from table, otherwise assign 1 as default
                     for i, field_name in enumerate(vegzone_fields):
