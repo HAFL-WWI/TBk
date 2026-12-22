@@ -477,6 +477,12 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
         self.deleteRasterIfExists(tmp_mg_aligned)
         self.deleteRasterIfExists(tmp_mg_na_replaced)
 
+        # checked after every step: the steps themselves only react to a cancel while GDAL is running
+        def is_canceled():
+            if feedback.isCanceled():
+                feedback.pushWarning("Cancelled. The files in the output folder are incomplete.")
+            return feedback.isCanceled()
+
         #--- Process VHM
         start_time = time.time()
 
@@ -577,6 +583,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             # call, causing a PermissionError on that later delete (see gotcha in tool_mainTBk.py
             # / calculate_dg.py for the same pattern)
             processing.run("gdal:cliprasterbyextent", param, feedback=feedback, is_child_algorithm=True)
+            if is_canceled():
+                return {}
             # ... get corresponding extent
             feedback.pushInfo("Defined extent of VHM 10m and MG 10m as aligned to mg_input...")
             extent_10m = get_raster_extent(tmp_mg_aligned)
@@ -622,6 +630,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 'OUTPUT': tmp_vhm_clipped
             }
             processing.run("gdal:cliprasterbyextent", param, feedback=feedback, is_child_algorithm=True)
+            if is_canceled():
+                return {}
             vhm_input = tmp_vhm_clipped
 
         if vhm_convert_to_byte:
@@ -652,6 +662,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 # no context= here: tmp_vhm_byte is os.remove()'d mid-run below (del_tmp cleanup) -
                 # see the tmp_mg_aligned comment above for why a shared context breaks that delete
                 processing.run("gdal:warpreproject", param, feedback=feedback, is_child_algorithm=True)
+                if is_canceled():
+                    return {}
                 vhm_input = tmp_vhm_byte
 
         if vNA_replacement:
@@ -664,6 +676,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 'OUTPUT': tmp_vhm_na_replaced
             }
             processing.run("native:fillnodata", param, feedback=feedback, is_child_algorithm=True)
+            if is_canceled():
+                return {}
             vhm_input = tmp_vhm_na_replaced
 
         if mask_vhm:
@@ -689,6 +703,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             # no context= here: tmp_vhm_cropped is os.remove()'d mid-run below (del_tmp cleanup) -
             # see the tmp_mg_aligned comment further down for why a shared context breaks that delete
             processing.run("gdal:cliprasterbymasklayer", param, feedback=feedback, is_child_algorithm=True)
+            if is_canceled():
+                return {}
 
             vhm_input = tmp_vhm_cropped
 
@@ -697,9 +713,13 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             if not os.path.exists(os.path.dirname(vhm_detail)):
                 os.makedirs(os.path.dirname(vhm_detail))
             PreProcessingHelper.reclassify_min_max(vhm_input, vhm_detail, min_value=vMin, max_value=vMax)
+            if is_canceled():
+                return {}
         else:
             feedback.pushInfo("copy as vhm detail...")
             copy_raster_tiff(vhm_input, vhm_detail, gdal_create_options)
+            if is_canceled():
+                return {}
 
         feedback.pushInfo("aggregate vhm to 150cm...")
         if not os.path.exists(os.path.dirname(vhm_150cm)):
@@ -720,6 +740,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             'OUTPUT': vhm_150cm
         }
         processing.run("gdal:warpreproject", param, context=context, feedback=feedback, is_child_algorithm=True)
+        if is_canceled():
+            return {}
 
         feedback.pushInfo("aggregate vhm to 10m...")
         if not os.path.exists(os.path.dirname(vhm_10m)):
@@ -740,6 +762,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
             'OUTPUT': vhm_10m
         }
         processing.run("gdal:warpreproject", param, context=context, feedback=feedback, is_child_algorithm=True)
+        if is_canceled():
+            return {}
 
         if mg_use:
             # if raster 10m x 10m are NOT aligned to mixture degree input ...
@@ -769,6 +793,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 # headless with mg_input set (align_method != 1 path); same fix applied to the
                 # other tmp_*-writing calls in this function whose output gets deleted below.
                 processing.run("gdal:warpreproject", param, feedback=feedback, is_child_algorithm=True)
+                if is_canceled():
+                    return {}
 
             if mg_NA_replacement:
                 feedback.pushInfo("replace forest-mixture-degree-NoData-values with " + str(mg_NA_replacement_value))
@@ -781,6 +807,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                     'OUTPUT': tmp_mg_na_replaced
                 }
                 processing.run("native:fillnodata", param, feedback=feedback, is_child_algorithm=True)
+                if is_canceled():
+                    return {}
                 tmp_mg_aligned = tmp_mg_na_replaced
 
             if mg_rescale_factor != 1.0:
@@ -806,6 +834,8 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                 # file just as much as writes to one (both keep it locked until the whole
                 # context is torn down), not only the call that originally wrote tmp_mg_aligned
                 processing.run("gdal:rastercalculator", param, feedback=feedback, is_child_algorithm=True)
+                if is_canceled():
+                    return {}
             else:
                 feedback.pushInfo(f"not rescaling MG values (factor {mg_rescale_factor}...)")
                 param = {
@@ -824,10 +854,14 @@ class TBkPrepareVhmMgAlgorithm(TBkProcessingAlgorithmToolB):
                     'OUTPUT': mg_10m
                 }
                 processing.run("gdal:warpreproject", param, feedback=feedback, is_child_algorithm=True)
+                if is_canceled():
+                    return {}
 
             if mg_reclassify_values:
                 feedback.pushInfo("reclassify values to coniferous proportion (0-100)...")
                 PreProcessingHelper.reclassify_mixture(mg_10m, mg_10m_binary, min_lh, max_lh, min_nh, max_nh)
+                if is_canceled():
+                    return {}
 
         # delete all temporary files, including .tif.aux.xml files that are occasionally
         if del_tmp:
