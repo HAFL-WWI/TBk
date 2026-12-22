@@ -142,6 +142,10 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         try:
             return self._processAlgorithm(parameters, context, feedback)
         except Exception:
+            if feedback.isCanceled():
+                # after a cancel the running step stops or fails on incomplete data: no error
+                feedback.pushInfo("Cancelled. Run the tool again with the same output folder to resume.")
+                return {}
             # Many child steps only report progress via print()/logging, which can be silently
             # invisible depending on QGIS version/session state (GitHub issue #5/#6). Make sure
             # a failure always surfaces its real traceback in the Processing log, not just a bare
@@ -371,7 +375,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
                 _write_single_feature_gpkg(perimeter_layer, region_geom, feature.attributes(),
                                             "perimeter", output_vector)
-                _mark_step_output_done(output_vector)
+                _mark_step_output_done(output_vector, feedback)
                 print(f"Successfully saved perimeter {region_name} to {output_vector}")
 
             # small regions skip the buffered perimeter and raster clipping entirely - they're
@@ -384,7 +388,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
                 _write_single_feature_gpkg(perimeter_layer, region_geom.buffer(11, 5), feature.attributes(),
                                             "perimeter_buffered", perimeter_buffered)
-                _mark_step_output_done(perimeter_buffered)
+                _mark_step_output_done(perimeter_buffered, feedback)
                 print(f"Successfully saved buffered perimeter to {perimeter_buffered}")
 
             region_jobs.append({
@@ -506,7 +510,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 'custom_prefix_list': str(region_ID_prefix),  # Pass the list as a string
                 'OUTPUT': merged
             }, context=context, feedback=feedback, is_child_algorithm=True)
-            _mark_step_output_done(merged)
+            _mark_step_output_done(merged, feedback)
 
         else:
             print(f"Skipped Region merge, file already exists (overwrite = False)")
@@ -548,7 +552,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                         'custom_prefix_list': str(bk_process_region_ID_prefix),  # Pass the list as a string
                         'OUTPUT': merged  # Output path for the merged vector file
                     }, context=context, feedback=feedback, is_child_algorithm=True)
-                    _mark_step_output_done(merged)
+                    _mark_step_output_done(merged, feedback)
 
             # Handle raster data
             for list_name, region_list_item in raster_to_merge.items():
@@ -570,7 +574,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                         'PREFERRED': 'FIRST',  # Keeps the first valid data (prevents overwriting)
                         'OPTIONS': parameters['gdal_create_options']
                     }, context=context, feedback=feedback, is_child_algorithm=True)
-                    _mark_step_output_done(merged_raster)
+                    _mark_step_output_done(merged_raster, feedback)
 
         # --- Mosaic the per-region DG layers (each masked to its own perimeter) into
         # result_dir/dg_layers, where the following tools and TBkCreateProject expect them
@@ -586,7 +590,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 step_start = time.time()
                 _mosaic_dg_layer([os.path.join(r, 'dg_layers_perimeter', dg_file) for r in region_root_dirs],
                                  dg_mosaic, bk_process_dir)
-                _mark_step_output_done(dg_mosaic)
+                _mark_step_output_done(dg_mosaic, feedback)
                 wf_log(f"<- mosaic {dg_file} done ({str(timedelta(seconds=round(time.time() - step_start)))})")
 
         # --- Mosaic the per-region hdom/VHM difference rasters (bk_process/diff_hdom_vhm.tif, where
@@ -596,7 +600,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             wf_log("-> mosaic diff_hdom_vhm.tif")
             step_start = time.time()
             _mosaic_dg_layer(regions_diff_hdom_vhm, diff_mosaic, bk_process_dir, nodata=DIFF_NODATA)
-            _mark_step_output_done(diff_mosaic)
+            _mark_step_output_done(diff_mosaic, feedback)
             wf_log(f"<- mosaic diff_hdom_vhm.tif done ({str(timedelta(seconds=round(time.time() - step_start)))})")
 
         # *************************************** #
@@ -644,7 +648,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             alg_start = time.time()
             result = processing.run(alg, parameters, context=context, feedback=feedback, is_child_algorithm=True)
             if skip_output:
-                _mark_step_output_done(skip_output)
+                _mark_step_output_done(skip_output, feedback)
             alg_elapsed = str(timedelta(seconds=round(time.time() - alg_start)))
             wf_log(f"<- {alg.name()} done ({alg_elapsed})")
 
@@ -660,7 +664,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             write_tbk_gpkg_metadata(parameters['final_stand_map'], self._get_version_line(context),
                                     self.displayName(), os.path.join(bk_process_dir, 'workflow_input_config.txt'),
                                     feedback)
-            _mark_step_output_done(parameters['final_stand_map'])
+            _mark_step_output_done(parameters['final_stand_map'], feedback)
         else:
             print(f"Skipped final cleanup, output already exists (overwrite = False)")
             feedback.pushInfo(f"Skipped final cleanup, output already exists (overwrite = False)")
@@ -680,7 +684,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             wf_log(f"-> {project_alg.name()}")
             alg_start = time.time()
             processing.run(project_alg, parameters, context=context, feedback=feedback, is_child_algorithm=True)
-            _mark_step_output_done(project_output)
+            _mark_step_output_done(project_output, feedback)
             wf_log(f"<- {project_alg.name()} done ({str(timedelta(seconds=round(time.time() - alg_start)))})")
 
         # progress info
@@ -728,7 +732,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 processing_step = processing_step + len(region_jobs)
                 feedback.setCurrentStep(processing_step)
                 _merge_region_local_densities(ld_jobs, local_density_dir, wf_log)
-                _mark_step_output_done(local_density_output)
+                _mark_step_output_done(local_density_output, feedback)
                 ld_elapsed = str(timedelta(seconds=round(time.time() - ld_start)))
                 wf_log(f"<- local density done ({ld_elapsed})")
             else:
@@ -953,7 +957,11 @@ def _process_region(job, parameters, context, feedback, log_line):
                     f"Clipping VHM raster for region {region_name} produced no output file "
                     f"({vhm_10m_clipped}). The buffered perimeter mask ({perimeter_buffered}) "
                     f"may be empty or not overlap the input VHM raster.")
-            _mark_step_output_done(vhm_10m_clipped)
+            vhm_ds = gdal.Open(vhm_10m_clipped)
+            if vhm_ds.GetRasterBand(1).GetMaskBand().ComputeRasterMinMax(False)[1] == 0:
+                raise QgsProcessingException(f"The VHM has no data in region {region_name} (only NoData pixels).")
+            vhm_ds = None
+            _mark_step_output_done(vhm_10m_clipped, feedback)
 
         # coniferous_raster_for_classification is optional (TBkStandDelineationAlgorithm
         # skips mixture-based classification entirely when it's None) - only clip it per
@@ -973,7 +981,7 @@ def _process_region(job, parameters, context, feedback, log_line):
                         f"Clipping coniferous raster for region {region_name} produced no output file "
                         f"({mg_10m_clipped}). The buffered perimeter mask ({perimeter_buffered}) "
                         f"may be empty or not overlap the input raster.")
-                _mark_step_output_done(mg_10m_clipped)
+                _mark_step_output_done(mg_10m_clipped, feedback)
 
     # --- Configure parameters for region
 
@@ -1026,7 +1034,7 @@ def _process_region(job, parameters, context, feedback, log_line):
                                           output_path=parameters_region["output_stand_map_clean"],
                                           tmp_output_folder=region_bk_process_dir,
                                           context=context, feedback=feedback)
-            _mark_step_output_done(parameters_region["output_stand_map_clean"])
+            _mark_step_output_done(parameters_region["output_stand_map_clean"], feedback)
             region_step(f"<- small region fast path done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped small region fast path, file already exists (overwrite = False)")
@@ -1038,7 +1046,7 @@ def _process_region(job, parameters, context, feedback, log_line):
             results_stand_delineation = processing.run(TBkStandDelineationAlgorithm(), parameters_region,
                                                        context=context, feedback=feedback,
                                                        is_child_algorithm=True)
-            _mark_step_output_done(parameters_region["output_stand_boundaries"])
+            _mark_step_output_done(parameters_region["output_stand_boundaries"], feedback)
             region_step(f"<- stand delineation done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped stand delineation, file already exists (overwrite = False)")
@@ -1050,7 +1058,7 @@ def _process_region(job, parameters, context, feedback, log_line):
             results_simplify = processing.run(TBkSimplifyAndCleanAlgorithm(), parameters_region,
                                               context=context, feedback=feedback,
                                               is_child_algorithm=True)
-            _mark_step_output_done(parameters_region['stands_simplified'])
+            _mark_step_output_done(parameters_region['stands_simplified'], feedback)
             region_step(f"<- simplify & clean done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped simplify & clean, file already exists (overwrite = False)")
@@ -1062,7 +1070,7 @@ def _process_region(job, parameters, context, feedback, log_line):
             results_clipped = processing.run(TBkClipToPerimeterAndEliminateGapsAlgorithm(), parameters_region,
                                              context=context, feedback=feedback,
                                              is_child_algorithm=True)
-            _mark_step_output_done(parameters_region["stands_clipped_no_gaps"])
+            _mark_step_output_done(parameters_region["stands_clipped_no_gaps"], feedback)
             region_step(f"<- clip to perimeter and eliminate gaps done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped clip, file already exists (overwrite = False)")
@@ -1074,7 +1082,7 @@ def _process_region(job, parameters, context, feedback, log_line):
             algOutput = processing.run(TBkMergeSimilarNeighboursAlgorithm(), parameters_region,
                                        context=context, feedback=feedback,
                                        is_child_algorithm=True)
-            _mark_step_output_done(parameters_region["stands_merged"])
+            _mark_step_output_done(parameters_region["stands_merged"], feedback)
             region_step(f"<- merge similar neighbours done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped merge, file already exists (overwrite = False)")
@@ -1086,7 +1094,7 @@ def _process_region(job, parameters, context, feedback, log_line):
             algOutput = processing.run("TBk:TBk postprocess Cleanup", parameters_region,
                                        context=context, feedback=feedback,
                                        is_child_algorithm=True)
-            _mark_step_output_done(parameters_region["output_stand_map_clean"])
+            _mark_step_output_done(parameters_region["output_stand_map_clean"], feedback)
             region_step(f"<- postprocess cleanup done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped cleanup, file already exists (overwrite = False)")
@@ -1107,7 +1115,7 @@ def _process_region(job, parameters, context, feedback, log_line):
         step_start = time.time()
         processing.run(TBkCalculateCrownCoverageAlgorithm(), parameters_region,
                        context=context, feedback=feedback, is_child_algorithm=True)
-        _mark_step_output_done(parameters_region['stands_dg'])
+        _mark_step_output_done(parameters_region['stands_dg'], feedback)
         region_step(f"<- crown coverage done ({str(timedelta(seconds=round(time.time() - step_start)))})")
     else:
         region_log(f"Skipped crown coverage, file already exists (overwrite = False)")
@@ -1118,7 +1126,7 @@ def _process_region(job, parameters, context, feedback, log_line):
     # overwrite the neighbouring regions
     if overwrite or not _step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0])):
         _mask_dg_layers_to_perimeter(region_dg_dir, output_vector, region_dg_perimeter_dir)
-        _mark_step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0]))
+        _mark_step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0]), feedback)
 
     # coniferous raster: only the region's window (VRT, grid of the source raster kept),
     # add_coniferous_proportion() otherwise aggregates over the source raster's full extent
@@ -1132,7 +1140,7 @@ def _process_region(job, parameters, context, feedback, log_line):
         step_start = time.time()
         processing.run(TBkAddConiferousProportionAlgorithm(), parameters_region,
                        context=context, feedback=feedback, is_child_algorithm=True)
-        _mark_step_output_done(parameters_region['stands_dg_nh'])
+        _mark_step_output_done(parameters_region['stands_dg_nh'], feedback)
         region_step(f"<- coniferous proportion done ({str(timedelta(seconds=round(time.time() - step_start)))})")
     else:
         region_log(f"Skipped coniferous proportion, file already exists (overwrite = False)")
@@ -1161,7 +1169,7 @@ def _process_region(job, parameters, context, feedback, log_line):
                 }, context=context, feedback=feedback, is_child_algorithm=True)
                 _mask_raster_to_perimeter(region_diff, output_vector, region_diff_perimeter,
                                           DIFF_NODATA, gdal.GDT_Int16)
-                _mark_step_output_done(region_diff_perimeter)
+                _mark_step_output_done(region_diff_perimeter, feedback)
             region_step(f"<- hdom diff done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
             region_log(f"Skipped hdom diff, file already exists (overwrite = False)")
@@ -1222,7 +1230,7 @@ def _process_region_local_density(job, context, feedback, log_line):
     def no_local_densities(reason):
         with open(no_ld_marker, 'w', encoding='utf-8') as f:
             f.write(reason + "\n")
-        _mark_step_output_done(no_ld_marker)
+        _mark_step_output_done(no_ld_marker, feedback)
         step(f"<- no local densities in region {region_name}: {reason}")
 
     # --- the region's stands from the final stand map (exact match on ID_meta, not an ID prefix)
@@ -1278,7 +1286,7 @@ def _process_region_local_density(job, context, feedback, log_line):
             raise
         no_local_densities("no local density polygon in the stands")
         return
-    _mark_step_output_done(ld_output)
+    _mark_step_output_done(ld_output, feedback)
     step(f"<- local density of region {region_name} done")
 
 
@@ -1587,7 +1595,11 @@ def _step_output_done(output_path):
     return bool(output_path) and os.path.exists(output_path) and os.path.exists(output_path + ".done")
 
 
-def _mark_step_output_done(output_path):
+def _mark_step_output_done(output_path, feedback):
+    # a cancelled child algorithm returns normally, but with empty or incomplete outputs: no marker
+    # (a resumed run would reuse them) and no further steps
+    if feedback.isCanceled():
+        raise QgsProcessingException("Cancelled")
     open(output_path + ".done", 'w').close()
 
 
