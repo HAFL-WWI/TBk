@@ -121,7 +121,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         self._add_advanced_parameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('calc_local_density', "Calculate local densities (can take a while)",
-                                                  defaultValue=False)
+                                                  defaultValue=True)
         self.addParameter(parameter)
 
         parameter = QgsProcessingParameterBoolean('calc_hdom_diff',
