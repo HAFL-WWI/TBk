@@ -69,16 +69,33 @@ def cut_vhm_to_perimeter(perimeter_dissolve, vhm, vhm_prefix, vhm_clipped_path):
         
         processing.run('gdal:cliprasterbymasklayer', par)
 
-def get_values_array(array, window_radius, r, c, n_rows, n_cols):
-    '''Takes an array, a radius, a row number, a column number, the total number of rows and the total number of columns as inputs.
-        Returns an array of the values within the radius (rectangular), starting at the defined row and column.
+def window_counts(mask, window_radius):
+    '''Takes a boolean array and a radius as inputs.
+        Returns for each cell the number of True cells within the radius (rectangular, cut off at the array border).
     '''
-    r_min = max(0, r-window_radius)
-    r_max = min(r+window_radius+1, n_rows)
-    c_min = max(0, c-window_radius)
-    c_max = min(c+window_radius+1, n_cols)
-    array_sel = array[r_min:r_max, c_min:c_max]
-    return array_sel
+    n_rows, n_cols = mask.shape
+    # cumulative sums: the count in a window follows from its four corners
+    sums = np.zeros((n_rows + 1, n_cols + 1), dtype=np.int64)
+    sums[1:, 1:] = mask.cumsum(axis=0, dtype=np.int64).cumsum(axis=1)
+    r_min = np.maximum(np.arange(n_rows) - window_radius, 0)
+    r_max = np.minimum(np.arange(n_rows) + window_radius + 1, n_rows)
+    c_min = np.maximum(np.arange(n_cols) - window_radius, 0)
+    c_max = np.minimum(np.arange(n_cols) + window_radius + 1, n_cols)
+    return (sums[np.ix_(r_max, c_max)] - sums[np.ix_(r_min, c_max)]
+            - sums[np.ix_(r_max, c_min)] + sums[np.ix_(r_min, c_min)])
+
+def window_majority(array, window_radius):
+    '''Takes an array of classes and a radius as inputs.
+        Returns for each cell the most frequent class within the radius (0 is ignored, lowest class if tied, 0 if there is none).
+    '''
+    best_class = np.zeros(array.shape, dtype=array.dtype)
+    best_count = np.zeros(array.shape, dtype=np.int64)
+    for value in np.unique(array[array != 0]):
+        count = window_counts(array == value, window_radius)
+        better = count > best_count
+        best_class[better] = value
+        best_count[better] = count[better]
+    return best_class
 
 def focal(raster_layer, window_radius, method, weighting_sh1, output_path, set_no_data):
     '''Takes a raster, radius, method, weighting parameter and a path as inputs.
@@ -89,71 +106,25 @@ def focal(raster_layer, window_radius, method, weighting_sh1, output_path, set_n
     ds = gdal.Open(raster_layer.dataProvider().dataSourceUri())
     vhm_arr = ds.GetRasterBand(1).ReadAsArray()
 
-    # Clone array for new values
-    vhm_arr_new = vhm_arr.copy()
-
     # Get dimensions of raster
     n_rows, n_cols = vhm_arr.shape
 
-    # Iterate over all cells and calculate new values
-    for r in range(n_rows):
-        for c in range(n_cols):
-            val_centre = vhm_arr[r,c]
+    # Calculate new values for all cells
+    if method=='majority':
+        vhm_arr_new = np.where(vhm_arr == 0, 0, window_majority(vhm_arr, window_radius))
 
-            if method=='majority':
-                if val_centre ==0:
-                    new_value=0
-                else:
-                    array = get_values_array(vhm_arr, window_radius, r, c, n_rows, n_cols)
-                    array_sel= array[array != 0]
-                    counts = np.bincount(array_sel.flatten())
-                    new_value = np.argmax(counts)
+    elif method=='SH1':
+        count_ju = window_counts(vhm_arr == 1, window_radius)
+        count_sh1 = window_counts(vhm_arr == 2, window_radius)
+        prop_sh1 = count_sh1 / np.maximum(count_ju + count_sh1, 1)
+        is_ju_sh1 = (vhm_arr == 1) | (vhm_arr == 2)
+        vhm_arr_new = np.where(is_ju_sh1, np.where(prop_sh1 >= weighting_sh1/100, 2, 1), vhm_arr)
 
-            elif method=='SH1':
-                if val_centre==0 or val_centre>2:
-                    new_value=val_centre
-                else:
-                    array_sel = get_values_array(vhm_arr, window_radius, r, c, n_rows, n_cols)
-                    counts = np.bincount(array_sel.flatten())
+    elif method=='expand':
+        vhm_arr_new = np.where(vhm_arr == 0, window_majority(vhm_arr, window_radius), vhm_arr)
 
-                    if len(counts)<3:
-                        prop_sh1 = 0
-                    else:
-                        prop_sh1 = counts[2]/sum(counts[1:3])
-
-                    if prop_sh1>=weighting_sh1/100:
-                        new_value=2
-                    else:
-                        new_value=1
-
-            elif method=='shrink':
-                array = get_values_array(vhm_arr, window_radius, r, c, n_rows, n_cols)
-                #array_sel= array[array == val_centre]
-                counts = np.bincount(array.flatten())
-
-                if counts[val_centre]>(window_radius*window_radius*1.5):
-                    new_value=val_centre
-                else:
-                    new_value=0
-
-            elif method=='expand':
-                if val_centre ==0:
-                    array = get_values_array(vhm_arr, window_radius, r, c, n_rows, n_cols)
-                    array_sel= array[array != 0]
-                    counts = np.bincount(array_sel.flatten())
-                    if (len(counts)>0):
-                        new_value = np.argmax(counts)
-                    else:
-                        new_value=0
-                else:
-                    new_value=val_centre
-            
-
-            else:
-                print('Method not defined')
-                break
-
-            vhm_arr_new[r,c] = new_value
+    else:
+        raise ValueError(f'Method not defined: {method}')
 
     # Save as new raster
     geotransform = ds.GetGeoTransform()
