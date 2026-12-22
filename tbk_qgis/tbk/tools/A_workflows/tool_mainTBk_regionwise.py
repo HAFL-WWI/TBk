@@ -13,7 +13,8 @@ from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, 
     QgsApplication
 
 from tbk_qgis.tbk.general.tbk_utilities import (getVectorSaveOptions, dict_diff, finalize_TBk, SubprocessTimer,
-                                                write_tbk_gpkg_metadata, raster_window_vrt)
+                                                write_tbk_gpkg_metadata, raster_window_vrt, embed_tbk_styles,
+                                                TBK_STAND_MAP_STYLES, TBK_LOCAL_DENSITY_STYLES)
 from tbk_qgis.tbk.general.persistence_utility import (read_dict_from_toml_file, write_dict_to_toml_file)
 from tbk_qgis.tbk.general.qgis_processing_utility import QgsUtility
 from tbk_qgis.tbk.tools.A_workflows.tbk_qgis_processing_algorithm_toolsA import TBkProcessingAlgorithmToolA
@@ -1175,7 +1176,8 @@ LOCAL_DENSITY_PARAMETERS = {
                               100, 14],
     'calc_all_dg': True, 'min_size_clump': 1200, 'min_size_stand': 1200, 'holes_thresh': 400,
     'buffer_smoothing': True,
-    'buffer_smoothing_dist': 7, 'save_unclipped': False, 'grid_cell_size': 3}
+    'buffer_smoothing_dist': 7, 'save_unclipped': False, 'grid_cell_size': 3,
+    'embed_styles': False}  # styles are embedded after merging the regions
 
 
 def _local_density_window_buffer(ld_parameters):
@@ -1303,6 +1305,9 @@ def _merge_region_local_densities(ld_jobs, local_density_dir, wf_log):
     _merge_gpkg_layers(ld_files, os.path.join(local_density_dir, 'TBk_local_densities.gpkg'))
     _merge_gpkg_layers(stand_files + stands_without,
                        os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg'))
+    # TBk styles only in the merged outputs (a layer_styles table in the region files would break the merge)
+    embed_tbk_styles(os.path.join(local_density_dir, 'TBk_local_densities.gpkg'), TBK_LOCAL_DENSITY_STYLES)
+    embed_tbk_styles(os.path.join(local_density_dir, 'TBk_Bestandeskarte_local_densities.gpkg'), TBK_STAND_MAP_STYLES)
     wf_log(f"Merged local densities of {len(ld_files)} regions"
            + (f" ({len(stands_without)} regions without local densities)" if stands_without else ""))
 
