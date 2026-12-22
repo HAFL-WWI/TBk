@@ -1,0 +1,51 @@
+# Builds the installable plugin zip (folder tbk_qgis) with scripts/build_plugin_zip.py.
+# - Release published on GitHub: the zip is attached to the release as tbk_qgis_<tag>.zip
+# - Started by hand (Actions > Plugin zip > Run workflow): the zip is only an artifact of the run, for testing
+name: Plugin zip
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version in metadata.txt
+        if: github.event_name == 'release'
+        run: |
+          version=$(grep -m1 '^version=' tbk_qgis/metadata.txt | cut -d= -f2 | tr -d '[:space:]')
+          case "$TAG" in
+            "v$version"|"v$version"-*) echo "Tag $TAG, version $version" ;;
+            *) echo "::error::Tag $TAG does not match version=$version in metadata.txt"; exit 1 ;;
+          esac
+          # a tag is checked out without a branch, this name goes into the build info
+          git switch -c "release/$TAG"
+
+      - name: Build the zip
+        run: |
+          mkdir dist
+          python3 scripts/build_plugin_zip.py --out dist
+
+      - name: Attach the zip to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv dist/*.zip "dist/tbk_qgis_$TAG.zip"
+          gh release upload "$TAG" "dist/tbk_qgis_$TAG.zip" --clobber
+
+      - name: Keep the zip as artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tbk_qgis_plugin
+          path: dist/*.zip

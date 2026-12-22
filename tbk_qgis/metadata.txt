@@ -32,7 +32,7 @@ experimental=True
 
 # Uncomment the following line and add your changelog:
 changelog=
-    0.5 (2026-03-25) modularized and regionwise processing
+    0.5 (2026-12-22) modularized and regionwise processing
     0.4 (2025-11-29) redesign & speedup preproc/local density, config file
     0.3 (2024-06-19) local densities, OS change, WIS.2 desktop export,
     0.2 (2023-10-18) compatibility and stability (QGIS 3.16 -> 3.28)
