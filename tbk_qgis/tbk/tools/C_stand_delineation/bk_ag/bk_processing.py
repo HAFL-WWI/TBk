@@ -14,6 +14,7 @@ from qgis.core import (QgsVectorLayer,
                         QgsProject,
                         QgsRasterLayer)
 import processing
+from tbk_qgis.tbk.general.tbk_utilities import run_grass_algorithm
 
 def find_neighbors(feature_dict, id):
     '''
@@ -80,7 +81,7 @@ def simplify_polygons(perimeter_dissolve, source_prefix, dest_prefix, simplify_t
         name_gpkg = dest_prefix + str(id) + '.gpkg'
         path_output = os.path.join(out_path, name_gpkg)
 
-        processing.run("grass7:v.generalize", {'input': features_input,'type':[0,1,2],'method':0,'threshold':simplify_threshold,'look_ahead':7,
+        run_grass_algorithm("v.generalize", {'input': features_input,'type':[0,1,2],'method':0,'threshold':simplify_threshold,'look_ahead':7,
             'reduction':50,'slide':0.5,'angle_thresh':3,'degree_thresh':0,'closeness_thresh':0,'betweeness_thresh':0,
             'alpha':1,'beta':1,'iterations':1,'-t':False,'-l':True,'output':path_output,
             'error':'TEMPORARY_OUTPUT','GRASS_REGION_PARAMETER':None,'GRASS_SNAP_TOLERANCE_PARAMETER':-1,

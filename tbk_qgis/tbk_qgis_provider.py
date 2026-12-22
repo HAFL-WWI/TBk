@@ -40,6 +40,7 @@ from tbk_qgis.tbk.tools.A_workflows.tool_mainTBk import TBkAlgorithmMainWorkflow
 from tbk_qgis.tbk.tools.B_preproc.tool_prepare_vhm_mg import TBkPrepareVhmMgAlgorithm
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_stand_delineation_algorithm import TBkStandDelineationAlgorithm
 from tbk_qgis.tbk.tools.C_stand_delineation.tool_simplify_and_clean import TBkSimplifyAndCleanAlgorithm
+from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.bkag_algorithm import BkAGAlgorithm
 from tbk_qgis.tbk.tools.D_postproc_geom.tool_clip_and_patch import TBkClipToPerimeterAndEliminateGapsAlgorithm
 from tbk_qgis.tbk.tools.D_postproc_geom.tool_merge_similar_neighbours import TBkMergeSimilarNeighboursAlgorithm
 from tbk_qgis.tbk.tools.D_postproc_geom.tool_merge_similar_neighbours_graph import TBkMergeSimilarNeighboursGraphAlgorithm
@@ -99,6 +100,7 @@ class TBkProvider(QgsProcessingProvider):
         # [grpID: c]    grpName: Stand Delineation (Core)
         self.addAlgorithm(TBkStandDelineationAlgorithm())
         self.addAlgorithm(TBkSimplifyAndCleanAlgorithm())
+        self.addAlgorithm(BkAGAlgorithm())
         # [grpID: d]    grpName: Postprocessing Geometry
         self.addAlgorithm(TBkMergeSimilarNeighboursAlgorithm())
         self.addAlgorithm(TBkMergeSimilarNeighboursGraphAlgorithm())
@@ -126,7 +128,6 @@ class TBkProvider(QgsProcessingProvider):
         self.addAlgorithm(OptimizedSpatialJoin())
         self.addAlgorithm(TBkCreateProject())
         # [grpID: y]    grpName: Legacy
-        # self.addAlgorithm(BkAGAlgorithm())
         # self.addAlgorithm(TBkMainWorkflowOld())
         self.addAlgorithm(TBkUpdateStandAttributesAlgorithm())
         self.addAlgorithm(TBkPrepareVhmAlgorithm())

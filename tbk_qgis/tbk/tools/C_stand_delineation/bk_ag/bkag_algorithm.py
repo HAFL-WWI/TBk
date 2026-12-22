@@ -32,15 +32,15 @@ __revision__ = '$Format:%H$'
 if __name__ == "__main__":  # this will be invoked if this module is being run directly, but not via import!
     __package__ = 'bk_ag'  # make sure relative imports work when testing
 
-from qgis.PyQt.QtCore import QCoreApplication
-from qgis.core import (QgsProcessing,                       
-                       QgsProcessingAlgorithm,
+from qgis.PyQt.QtCore import QCoreApplication, QEvent
+from qgis.core import (QgsProcessing,
+                       QgsProcessingException,
                        QgsProcessingParameterFeatureSource,
                        QgsProcessingParameterNumber,
                        QgsProcessingParameterDefinition,
                        QgsProcessingParameterRasterLayer,
                        QgsProcessingParameterFolderDestination,
-                       QgsProcessingParameterString,
+                       QgsProcessingParameterField,
                        QgsProcessingParameterBoolean,
                        QgsProcessingParameterEnum,
                        QgsVectorLayer,
@@ -50,16 +50,15 @@ from qgis.core import (QgsProcessing,
                        QgsApplication)
 from qgis.PyQt.QtCore import QVariant
 from qgis.core.additions.edit import edit
+from qgis.utils import iface
 import os.path
 import processing
-import logging, logging.handlers
-import numpy as np
+import logging
 from datetime import datetime
 import shutil
+import time
 
-import sys
-
-from tbk_qgis.tbk.bk_ag.bk_processing import (simplify_polygons,
+from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.bk_processing import (simplify_polygons,
                                               clip_polygons,
                                               clip_to_perimeter,
                                               eliminate_small_polygons,
@@ -69,16 +68,15 @@ from tbk_qgis.tbk.bk_ag.bk_processing import (simplify_polygons,
                                               multipart_to_singlepart,
                                               polygon_to_raster)
 
-from tbk_qgis.tbk.bk_ag.vhm_processing import (reclassify_vhm,
+from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.vhm_processing import (reclassify_vhm,
                                                cut_vhm_to_perimeter,
                                                focal_folder,
                                                vhm_to_polygon,
                                                sieve_vhm)
-from tbk_qgis.tbk.utility.tbk_utilities import (getVectorSaveOptions)
+from tbk_qgis.tbk.general.tbk_utilities import getVectorSaveOptions
+from tbk_qgis.tbk.tools.C_stand_delineation.tbk_qgis_processing_algorithm_toolsC import TBkProcessingAlgorithmToolC
 
-from tbk_qgis.tbk.utility.qgis_processing_utility import QgisHandler
-
-class BkAGAlgorithm(QgsProcessingAlgorithm):
+class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
     """
     Calculates a stand delineation based on a VHM.
     """
@@ -86,6 +84,8 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
     def addAdvancedParameter(self, parameter):
         parameter.setFlags(parameter.flags() | QgsProcessingParameterDefinition.FlagAdvanced)
         return self.addParameter(parameter)
+
+    REQUIRED_GRASS_ALGORITHMS = ('v.generalize',)
 
     # Constants used to refer to parameters and outputs. They will be
     # used when calling the algorithm from another algorithm, or when
@@ -113,7 +113,7 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
     DEL_TMP = "del_tmp"
 
 
-    def initAlgorithm(self, config):
+    def initAlgorithm(self, config=None):
         """
         Here we define the inputs and output of the algorithm, along
         with some other properties.
@@ -137,12 +137,12 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
         )
 
         # Dissolve field 
-        #ToDo: Dropdown with fields
         self.addParameter(
-                QgsProcessingParameterString(
+                QgsProcessingParameterField(
                 self.FIELD_DISSOLVE,
-                self.tr("Field of dataset to dissolve"),
-                defaultValue = "Eigentue_1"
+                self.tr("Perimeter field to dissolve by, e.g. owner (empty = dissolve all)"),
+                parentLayerParameterName=self.PERIMETER,
+                optional=True
             )
         )
 
@@ -293,10 +293,11 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
 
         # ------- Load data -------#
         vhm = str(self.parameterAsRasterLayer(parameters, self.VHM, context).source())
-        perimeter = str(self.parameterAsVectorLayer(parameters, self.PERIMETER, context).source())
-        roads = self.parameterAsVectorLayer(parameters, self.ROADS, context)
+        # passed on as they are, so that "Selected features only", filters and temporary layers work
+        perimeter = parameters[self.PERIMETER]
+        roads = parameters.get(self.ROADS)
         output_root = self.parameterAsString(parameters, self.OUTPUT_ROOT, context)
-        field_dissolve = self.parameterAsString(parameters, self.FIELD_DISSOLVE, context)  
+        field_dissolve = self.parameterAsString(parameters, self.FIELD_DISSOLVE, context)
         window_size_all = self.parameterAsInt(parameters, self.WINDOW_SIZE_ALL, context) 
         window_size_sh1 = self.parameterAsInt(parameters, self.WINDOW_SIZE_SH1, context) 
         weighting_sh1 = self.parameterAsInt(parameters, self.WEIGHTING_SH1, context)
@@ -346,35 +347,31 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
         if output_format==1:
             final_output_path = os.path.join(wd_path, 'bk_final.shp') 
 
-        # Path for the log
-        logfile_tmp_path  = os.path.join(wd_path, 'bk_processing.log')
-
         # ------- Setup logger -------#
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s; %(processName)s; %(levelname)s; %(name)s; %(message)s",
-            handlers=[
-                logging.FileHandler(logfile_tmp_path, mode='w'),
-                QgisHandler(feedback),
-                logging.StreamHandler()
-            ])
+        self._configure_logging(wd_path, 'bk_processing.log', context)
+        log = logging.getLogger(self.name())
 
-        rootLogger = logging.getLogger()
-        rootLogger.info('Run BK AG')
+        def log_step(message):
+            # called at the start of each step: stop here if cancelled, else report the step
+            if feedback.isCanceled():
+                raise QgsProcessingException("Cancelled. The files in the output folder are incomplete.")
+            self._log_milestone(feedback, log, message)
+
+        log_step('Run BK AG')
 
         # ------- Processing -------#
         # Dissolve ownership
-        rootLogger.info('Dissolve perimeter')
-        perimeter_dissolve_owner = processing.run("native:dissolve", {'INPUT':perimeter, 'FIELD':[field_dissolve], 'OUTPUT':'TEMPORARY_OUTPUT'})
+        log_step('Dissolve perimeter')
+        perimeter_dissolve_owner = processing.run("native:dissolve", {'INPUT':perimeter, 'FIELD':[field_dissolve] if field_dissolve else [], 'OUTPUT':'TEMPORARY_OUTPUT'}, context=context)
         processing.run('qgis:multiparttosingleparts', {'INPUT':perimeter_dissolve_owner['OUTPUT'], 'OUTPUT':perimeter_dissolve_path})
         perimeter_dissolve_singlepart = QgsVectorLayer(perimeter_dissolve_path, "Perimeter dissolved", "ogr")
 
         # Split perimeter with roads
         if roads is not None:
-            rootLogger.info('Split perimeter with roads')
+            log_step('Split perimeter with roads')
             # Extend roads
             roads_extended = processing.run("native:extendlines", {'INPUT':roads,'START_DISTANCE':5,
-                                                                   'END_DISTANCE':5,'OUTPUT':'TEMPORARY_OUTPUT'})
+                                                                   'END_DISTANCE':5,'OUTPUT':'TEMPORARY_OUTPUT'}, context=context)
             
             # Buffer roads
             roads_bufferd = processing.run("native:buffer", {'INPUT':roads_extended['OUTPUT'],
@@ -422,7 +419,7 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
         perimeter_dissolve = QgsVectorLayer(perimeter_clean_path)
 
         # Add id attribute
-        rootLogger.info('Add id attribute')
+        log_step('Add id attribute')
         perimeter_dissolve.dataProvider().addAttributes([QgsField("id",QVariant.Int)])
         perimeter_dissolve.updateFields()
         field_idx = perimeter_dissolve.fields().indexOf('id')
@@ -431,86 +428,86 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
                 perimeter_dissolve.changeAttributeValue(feat.id(), field_idx, i)
 
         # Cut VHM to perimeter elements for separate calculation
-        rootLogger.info('Cut VHM to perimeter')
+        log_step('Cut VHM to perimeter')
         vhm_prefix = 'vhm_'
         cut_vhm_to_perimeter(perimeter_dissolve, vhm, vhm_prefix, vhm_clipped_path)
 
         # Reclassification  
-        rootLogger.info('Reclassification of VHM')      
+        log_step('Reclassification of VHM')      
         vhm_recl_prefix = 'vhm_recl_'        
         reclassify_vhm(perimeter_dissolve, vhm_prefix, vhm_recl_prefix, reclass_table, vhm_clipped_path)
 
         # Focal statistics SH1 (only Ju+SH1, 40% majority, 5m)
-        rootLogger.info('Focal statistics Ju+SH1')
+        log_step('Focal statistics Ju+SH1')
         focal_folder(perimeter_dissolve, window_size_sh1, 'SH1', weighting_sh1, vhm_clipped_path, "vhm_recl_", vhm_clipped_path, "vhm_focal1_", False)
         
         # Focal statistics all 1 (majority, 25m)
-        rootLogger.info('Focal statistics all 1')
+        log_step('Focal statistics all 1')
         focal_folder(perimeter_dissolve, window_size_all, 'majority', 0, vhm_clipped_path, "vhm_focal1_", vhm_clipped_path, "vhm_focal2_", False)
 
         # Focal statistics all 2 (majority, 25m)
-        rootLogger.info('Focal statistics all 2')
+        log_step('Focal statistics all 2')
         focal_folder(perimeter_dissolve, window_size_all, 'majority', 0, vhm_clipped_path, "vhm_focal2_", vhm_clipped_path, "vhm_focal3_", True)
 
         # Shrink
-        rootLogger.info('Shrinking areas')
+        log_step('Shrinking areas')
         vhm_to_polygon(perimeter_dissolve, "vhm_focal3_", "vhm_poly_", vhm_clipped_path, features_path)
         buffer_polygons(perimeter_dissolve, "vhm_poly_", "vhm_poly_negbuf_", features_path, -shrink_distance)
 
         # Buffer
-        rootLogger.info('Buffering areas')
+        log_step('Buffering areas')
         buffer_polygons(perimeter_dissolve, "vhm_poly_negbuf_", "vhm_poly_posbuf_", features_path, shrink_distance)
         clip_polygons(perimeter_dissolve, "vhm_poly_", "vhm_poly_posbuf_", "vhm_poly_clipped_", features_path,)
         multipart_to_singlepart(perimeter_dissolve, "vhm_poly_clipped_", "vhm_poly_posbuf_single_", features_path)
         delete_small_polygons(perimeter_dissolve, "vhm_poly_posbuf_single_", "vhm_poly_minarea_", features_path, 100)
 
         # Expand
-        rootLogger.info('Focal statistics expand')
+        log_step('Focal statistics expand')
         polygon_to_raster(perimeter_dissolve, "vhm_poly_minarea_", "vhm_", "vhm_rasterized_", vhm_clipped_path, features_path)
         focal_folder(perimeter_dissolve, window_size_all, 'expand', 0, vhm_clipped_path, "vhm_rasterized_", vhm_clipped_path, "vhm_expand_", False)
 
         # Sieve small areas
-        rootLogger.info('Sieve small areas')
+        log_step('Sieve small areas')
         sieve_vhm(perimeter_dissolve, vhm_clipped_path, "vhm_expand_", vhm_clipped_path, "vhm_sieved_", sieve_threshold)
 
         # Convert VHM to Polygon
-        rootLogger.info('Convert VHM to polygon')
+        log_step('Convert VHM to polygon')
         source_prefix = "vhm_sieved_"
         dest_prefix = "bk_raw_"
         vhm_to_polygon(perimeter_dissolve, source_prefix, dest_prefix, vhm_clipped_path, features_path)        
 
         # Simplify polygons
-        rootLogger.info('Simplify polygon geometry')
+        log_step('Simplify polygon geometry')
         source_prefix = "bk_raw_"
         dest_prefix = "bk_simple_"
         simplify_polygons(perimeter_dissolve, source_prefix, dest_prefix, simplify_threshold, features_path)
 
         # Clip polygons
-        rootLogger.info('Clip polygons to perimeter')
+        log_step('Clip polygons to perimeter')
         source_prefix = "bk_simple_"
         dest_prefix = "bk_clip_"
         clip_to_perimeter(perimeter_dissolve, source_prefix, dest_prefix, features_path)
         
         # Multipart to singlepart
-        rootLogger.info('Multipart to singleparts')
+        log_step('Multipart to singleparts')
         source_prefix = "bk_clip_"
         dest_prefix = "bk_single_"
         multipart_to_singlepart(perimeter_dissolve, source_prefix, dest_prefix, features_path)
         
         # Combine polygons < 10a with neighbors based on common border
-        rootLogger.info('Dissolve small polygons 1')
+        log_step('Dissolve small polygons 1')
         source_prefix = "bk_single_"
         dest_prefix = "bk_merge_"
         eliminate_small_polygons(perimeter_dissolve, source_prefix, dest_prefix, min_area_bk/2, features_path)
 
         # Combine polygons < 20a with neighbors based on similar development stages
-        rootLogger.info('Dissolve small polygons 2')
+        log_step('Dissolve small polygons 2')
         source_prefix = "bk_merge_"
         dest_prefix = "bk_def_"
         merge_small_polygons(perimeter_dissolve, source_prefix, dest_prefix, min_area_bk, features_path)
 
         # Combine all polygons 
-        rootLogger.info('Combine all polygons and create final output')
+        log_step('Combine all polygons and create final output')
         source_prefix = "bk_def_"
         paths = []
         for feature in perimeter_dissolve.getFeatures():
@@ -524,15 +521,30 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
         processing.run("native:deletecolumn", {'INPUT': merged_output_path,'COLUMN': ['path', 'layer', 'cat'],'OUTPUT': final_output_path})
 
         if del_tmp:
-            rootLogger.info('Deleting all temporary files.')
-            shutil.rmtree(perimeter_path, ignore_errors=True)
-            shutil.rmtree(features_path, ignore_errors=True)
-            shutil.rmtree(vhm_clipped_path, ignore_errors=True)
-
-        logging.FileHandler(logfile_tmp_path).close()
-        rootLogger=None
+            log_step('Deleting all temporary files.')
+            # Close the layers first, open files cannot be deleted on Windows
+            perimeter_dissolve = perimeter_dissolve_singlepart = perimeter_split = algoOutput = param = feature = None
+            if not self._delete_folders([perimeter_path, features_path, vhm_clipped_path]):
+                feedback.pushWarning(f"Some temporary files are still in use and could not be deleted: {wd_path}")
 
         return {self.OUTPUT_ROOT: output_root}
+
+    @staticmethod
+    def _delete_folders(folders):
+        """
+        Deletes the folders, returns False if something is left. QGIS closes the files of a layer with a delay
+        (by the event loop of the main thread), hence the retries.
+        """
+        for _ in range(20):
+            if iface is None:
+                # without QGIS Desktop there is no event loop that closes them
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            for folder in folders:
+                shutil.rmtree(folder, ignore_errors=True)
+            if not any(os.path.exists(folder) for folder in folders):
+                return True
+            time.sleep(0.1)
+        return False
 
     def name(self):
         """
@@ -544,31 +556,23 @@ class BkAGAlgorithm(QgsProcessingAlgorithm):
         """
         return 'Generate BK AG'
 
+    def shortHelpString(self):
+        """
+        Returns a localised short help string for the algorithm.
+        """
+        return ('Stand delineation method of the canton of Aargau (Raffael Bienz), an alternative to "Generate BK". '
+                'It classifies a 1 m vegetation height model into development stages by height limits, smooths them and '
+                'converts them to stands. The perimeter can be split by owner (or another field) and by forest roads, '
+                'each part is processed separately (many parts take correspondingly longer).\n\n'
+                'Output: bk_<timestamp>/bk_final (.gpkg or .shp) with the attribute ES (development stage): '
+                '1 = young growth, 2 = pole wood 1, 3 = pole wood 2, 4 = timber 1, 5 = timber 2, 6 = above timber 2.')
+
     def displayName(self):
         """
         Returns the translated algorithm name, which should be used for any
         user-visible display of the algorithm name.
         """
         return self.tr(self.name())
-
-    @property
-    def group(self):
-        """
-        Returns the name of the group this algorithm belongs to. This string
-        should be localised.
-        """
-        # return self.tr(self.groupId())
-        return '1 Bk generation (core)'
-
-    def groupId(self):
-        """
-        Returns the unique ID of the group this algorithm belongs to. This
-        string should be fixed for the algorithm, and must not be localised.
-        The group id should be unique within each provider. Group id should
-        contain lowercase alphanumeric characters only and no spaces or other
-        formatting characters.
-        """
-        return 'tbkcore'
 
     def tr(self, string):
         return QCoreApplication.translate('Processing', string)
