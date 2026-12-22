@@ -377,6 +377,19 @@ class TBkProcessingAlgorithm(QgsProcessingAlgorithm):
         parameter.setFlags(parameter.flags() | QgsProcessingParameterDefinition.FlagHidden)
         return self.addParameter(parameter)
 
+    def _sort_parameters(self, order):
+        """
+        Sort the parameters added so far by a list of parameter names (= input order in the dialog, advanced
+        parameters are shown in their own section). Parameters missing in the list follow at the end.
+        Call it at the end of initAlgorithm().
+        """
+        rank = {name: i for i, name in enumerate(order)}
+        definitions = [p.clone() for p in self.parameterDefinitions()]
+        for p in definitions:
+            self.removeParameter(p.name())
+        for p in sorted(definitions, key=lambda p: rank.get(p.name(), len(rank))):
+            self.addParameter(p)
+
     def _extract_context_params(self, parameters, context):
         """
         Get the user inputs from the algorithm context. The parameters dict contains layer in-memory values but not

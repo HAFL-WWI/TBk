@@ -60,6 +60,27 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         TBkAppendStandAttributesAlgorithm()
     ]
 
+    # input order in the dialog (as in the core plugin, tbk_qgis_core). Only affects this workflow, the
+    # tools above keep their own order. New parameters work without an entry here (shown at the end).
+    PARAMETER_ORDER = [
+        'config_file',
+        'vhm_10m', 'vhm_150cm', 'coniferous_raster', 'coniferous_raster_for_classification',
+        'perimeter', 'fieldname_region',
+        'output_root', 'calc_local_density',
+        # advanced
+        'n_workers', 'simplify_small_regions', 'thresh_small_region',
+        'vegZoneDefault', 'vegZoneLayer', 'vegZoneLayerField',
+        'forestSiteDefault', 'forestSiteLayer', 'forestSiteLayerField',
+        'create_subdir_time', 'logfile_name', 'description',
+        'min_tol', 'max_tol', 'min_corr', 'max_corr',
+        'min_valid_cells', 'min_cells_per_stand', 'min_cells_per_pure_stand',
+        'vhm_min_height', 'vhm_max_height',
+        'simplification_tolerance', 'smoothing', 'min_area_m2',
+        'similar_neighbours_min_area', 'similar_neighbours_hdom_diff_rel',
+        'calc_mixture_for_main_layer', 'calc_hdom_diff',
+        'gdal_create_options', 'del_tmp',
+    ]
+
     def initAlgorithm(self, config=None):
         """
         Here we define the inputs and output of the algorithm, along with some other properties.
@@ -135,6 +156,8 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                           "needs the RAM of its region, large regions several GB: a PC with 32 GB RAM "
                           "managed 4 workers only just on CH-wide data. Start low and watch the memory.")
         self._add_advanced_parameter(parameter)
+
+        self._sort_parameters(self.PARAMETER_ORDER)
 
     def processAlgorithm(self, parameters, context, feedback):
         """
@@ -799,12 +822,38 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         """
         return 'Generate BK Regionwise'
 
-    # todo
     def shortHelpString(self):
         """
         Returns a localised short help string for the algorithm.
         """
-        return ('')
+        return """<p>Generates a forest stand map (TBk) from a vegetation height model (VHM), for the whole perimeter at once or <b>region by region</b> (select a <i>region field</i> of the perimeter layer).</p>
+<p>Steps: stand delineation, simplification, clipping to the perimeter, merging of similar neighbours, crown coverage (DG), coniferous proportion (NH), vegetation zone / forest site, QGIS project.</p>
+
+<h3>Inputs</h3>
+<ul>
+<li><b>VHM 10m / 150cm, MG 10m / 10m binary</b>: rasters from <i>Prepare VHM and MG</i>. The coniferous rasters (MG) are optional: without them NH stays empty and the development phase (PH_STRUCTURE) uses the thresholds for deciduous stands.</li>
+<li><b>Perimeter</b>: forest mask, the stand map is clipped to it.</li>
+<li><b>Region field</b> (optional): each unique value, e.g. a forest district, is processed separately and the results are merged. Recommended for large areas (less memory). Stands end at region borders, and their ID starts with the region name.</li>
+<li><b>Configuration file</b> (optional, .toml): overwrites the settings of the dialog.</li>
+</ul>
+
+<h3>Regions (advanced)</h3>
+<ul>
+<li><b>Number of regions processed in parallel</b>: faster, but each worker needs the memory of its region. Start low.</li>
+<li><b>Simplify processing for small regions</b>: regions below the area threshold become a single stand.</li>
+</ul>
+
+<h3>Outputs</h3>
+<ul>
+<li><b>TBk_Bestandeskarte.gpkg</b>: stand map with attributes and styles</li>
+<li><b>TBk_Project.qgz</b>: QGIS project with all layers</li>
+<li><b>dg_layers</b>: crown coverage rasters per layer</li>
+<li><b>local_densities</b>: zones of similar density within stands (optional)</li>
+<li><b>bk_process</b>: intermediate results and log file (with regions: also one folder per region)</li>
+</ul>
+
+<p>A cancelled or failed run can be resumed: set its result folder as output folder and switch off <i>Create subfolder with timestamp</i>.</p>
+<p align="right">BFH-HAFL</p>"""
 
 
 import os
