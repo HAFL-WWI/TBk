@@ -89,10 +89,11 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
         self.addParameter(
             QgsProcessingParameterField('fieldname_region',
-                                        'Perimeter Region-ID Field (each unique name/ID in this field will be processed separately)',
+                                        'Region field in the perimeter layer: each unique name/ID is processed '
+                                        'separately (leave empty to process the whole perimeter at once)',
                                         type=QgsProcessingParameterField.Any,
                                         parentLayerParameterName='perimeter', allowMultiple=False,
-                                        defaultValue='region'))
+                                        optional=True))
 
         parameter = QgsProcessingParameterBoolean('create_subdir_time', "Create subfolder with timestamp",
                                                   defaultValue=True)
@@ -158,8 +159,6 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
         overwrite = False
         # overwrite = True
-        merge_bk_process = True
-
         # --- Setup parameters/config, dir and logging
 
         # read configuration file path
@@ -270,32 +269,40 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # TODO: this tackles the same issue as the newly implemented QgsUtility.ensure_vector_layer, however can't handle memory layers (parameterAsFeatureSource())... should be handled consistently.
         params = self._extract_context_params(parameters, context)
 
+        # without a region field the whole perimeter is processed at once, directly in result_dir
+        # (see the job after the region loop): nothing to split, merge or mosaic
+        fieldname_region = parameters.get('fieldname_region')
+        has_regions = bool(fieldname_region)
+        merge_bk_process = has_regions
+
         # perimeter_layer = QgsVectorLayer(params.perimeter, "perimeter", "ogr")
         perimeter_layer = QgsUtility.ensure_vector_layer(params.perimeter, context)
         if not perimeter_layer.isValid():
             raise Exception(f"Invalid perimeter layer: {perimeter_layer.source()}")
 
-        fieldname_region = parameters['fieldname_region']
-        num_regions = perimeter_layer.featureCount()
+        if has_regions:
+            if perimeter_layer.fields().lookupField(fieldname_region) < 0:
+                raise QgsProcessingException(f"Region field '{fieldname_region}' not found in the perimeter layer.")
+            num_regions = perimeter_layer.featureCount()
 
-        # dissolve by fieldname_region (avoid redundant IDs overwriting each others result when being subsequently processed)
-        print(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
-        log.info(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
-        perimeter_layer = processing.run("native:dissolve", {
-            'INPUT': perimeter_layer,
-            'FIELD': [fieldname_region],
-            'SEPARATE_DISJOINT': False,
-            'OUTPUT': 'TEMPORARY_OUTPUT'}, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
-        # create layer from memory layer ID
-        perimeter_layer = QgsUtility.ensure_vector_layer(perimeter_layer, context)
+            # dissolve by fieldname_region (avoid redundant IDs overwriting each others result when being subsequently processed)
+            print(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
+            log.info(f"Loaded perimeter {perimeter_layer.source()}\n Dissolving {num_regions} regions by {fieldname_region}.")
+            perimeter_layer = processing.run("native:dissolve", {
+                'INPUT': perimeter_layer,
+                'FIELD': [fieldname_region],
+                'SEPARATE_DISJOINT': False,
+                'OUTPUT': 'TEMPORARY_OUTPUT'}, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
+            # create layer from memory layer ID
+            perimeter_layer = QgsUtility.ensure_vector_layer(perimeter_layer, context)
 
-        num_regions = perimeter_layer.featureCount()
-        print(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
-        log.info(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
+            num_regions = perimeter_layer.featureCount()
+            print(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
+            log.info(f"Regionwise processing for {num_regions} regions with unique {fieldname_region}.")
 
-        # Create subfolder "regions" within result_dir
-        regions_dir = os.path.join(bk_process_dir, 'regions')
-        os.makedirs(regions_dir, exist_ok=True)
+            # Create subfolder "regions" within result_dir
+            regions_dir = os.path.join(bk_process_dir, 'regions')
+            os.makedirs(regions_dir, exist_ok=True)
 
         # Loop over each feature in the perimeter layer
         log.info(f"Processing single regions")
@@ -326,7 +333,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         print(f"Sorting with region attribute")
         log.info(f"Sorting with region attribute")
         # create list and sort after attribute region
-        features = list(perimeter_layer.getFeatures())
+        features = list(perimeter_layer.getFeatures()) if has_regions else []
         features_sorted = sorted(features, key=lambda f: f[fieldname_region])
 
         # initialize feedback
@@ -334,7 +341,8 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         # + DG mosaic (1) + processing steps (see alg loop after merging) + project (1)
         # + local densities (1 + 1 per region)
         # + last step (so that the second to last step doesn't already show 100%)
-        total_processing_steps = len(features_sorted) + 1 + 1 + 1 + 1 + 1 + len(features_sorted) + 1
+        n_regions = len(features_sorted) or 1
+        total_processing_steps = n_regions + 1 + 1 + 1 + 1 + 1 + n_regions + 1
         feedback = QgsProcessingMultiStepFeedback(total_processing_steps, feedback)
         processing_step = 0
 
@@ -355,7 +363,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
             if not region_geom.isGeosValid():
                 region_geom = region_geom.makeValid()
             region_area_m2 = region_geom.area()
-            is_small_region = parameters['simplify_small_regions'] and region_area_m2 < parameters['thresh_small_region']
+            is_small_region = parameters.get('simplify_small_regions') and region_area_m2 < parameters['thresh_small_region']
 
             region_root_dir = os.path.join(regions_dir, str(region_name))
             region_base_data_dir = os.path.join(region_root_dir, 'base_data_preprocessed')
@@ -427,6 +435,13 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
 
             region_ID_prefix.append(feature[fieldname_region])
 
+        if not has_regions:
+            region_jobs.append({
+                'index': 1, 'total': 1, 'region_name': 'whole perimeter', 'whole_perimeter': True,
+                'region_root_dir': result_dir, 'is_small_region': False, 'overwrite': overwrite,
+                'vhm_10m_src': params.vhm_10m,
+            })
+
         # --- Process the regions
         if n_workers > 1 and len(region_jobs) > 1:
             wf_log(f"Processing {len(region_jobs)} regions with {n_workers} parallel worker processes")
@@ -452,13 +467,13 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 processing_step = processing_step + 1
                 feedback.setCurrentStep(processing_step)
                 feedback.setProgressText("\n")  # insert processing log space
-                feedback.setProgressText(f"Process region {region_name} :: ({i:>2} / {len(features_sorted)})")
+                feedback.setProgressText(f"Process region {region_name} :: ({i:>2} / {n_regions})")
                 if feedback.isCanceled():
                     return {}
 
                 # region-scoped, indented sub-timeline: [R …] resets to 0:00:00 for each region,
                 # distinguishing it from the workflow's own [W …] timeline and other regions' output
-                wf_log(f"-> Region {region_name} ({i}/{len(features_sorted)})")
+                wf_log(f"-> Region {region_name} ({i}/{n_regions})")
 
                 def region_line(line):
                     log.info(line)
@@ -468,7 +483,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
                 _process_region(job, parameters, context, feedback, region_line)
 
                 region_elapsed = str(timedelta(seconds=round(time.time() - region_start)))
-                wf_log(f"<- Region {region_name} ({i}/{len(features_sorted)}) done — region: {region_elapsed}, total: {elapsed()}")
+                wf_log(f"<- Region {region_name} ({i}/{n_regions}) done — region: {region_elapsed}, total: {elapsed()}")
 
                 # --- cleanup after each loop iteration
                 # Let the UI thread flush before continuing:
@@ -502,7 +517,8 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         merged = os.path.join(bk_process_dir, 'stands_dg_nh.gpkg')
 
         # if True or not os.path.exists(merged): # force overwrite
-        if overwrite or not _step_output_done(merged):
+        # (without regions, _process_region already wrote it there)
+        if has_regions and (overwrite or not _step_output_done(merged)):
             print(f"Now merging into one single Stand Map")
             processing.run("TBk:TBk postprocess merge stand maps", {
                 'tbk_map_layers': regions_stands_dg_nh,
@@ -583,7 +599,7 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         if feedback.isCanceled():
             return {}
         dg_dir = self._get_dg_output_dir(result_dir)
-        for dg_file in DG_LAYER_FILES:
+        for dg_file in DG_LAYER_FILES if has_regions else []:
             dg_mosaic = os.path.join(dg_dir, dg_file)
             if overwrite or not _step_output_done(dg_mosaic):
                 wf_log(f"-> mosaic {dg_file}")
@@ -694,7 +710,18 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         if feedback.isCanceled():
             return {}
 
-        if parameters['calc_local_density']:
+        if parameters['calc_local_density'] and not has_regions:
+            # whole map at once (without .done marker check: last step of the run)
+            wf_log("-> local density")
+            ld_start = time.time()
+            processing.run("TBk:TBk postprocess local density", dict(
+                LOCAL_DENSITY_PARAMETERS, path_tbk_input=result_dir, mg_use=bool(params.coniferous_raster),
+                mg_input=params.coniferous_raster, embed_styles=True),
+                context=context, feedback=feedback, is_child_algorithm=True)
+            if feedback.isCanceled():
+                return {}
+            wf_log(f"<- local density done ({str(timedelta(seconds=round(time.time() - ld_start)))})")
+        elif parameters['calc_local_density']:
             # per region (on a window of the DG mosaic around the region's stands, see
             # _process_region_local_density), serially or in parallel worker processes, then merged
             local_density_dir = os.path.join(result_dir, "local_densities")
@@ -750,7 +777,11 @@ class TBkAlgorithmRegionwise(TBkProcessingAlgorithmToolA):
         wf_log("====================================================================")
         wf_log(f"FINISHED — total processing time: {elapsed()} (h:min:sec)")
         wf_log("====================================================================")
-        return {}
+        results = {'TBk_Bestandeskarte': parameters['final_stand_map']}
+        for dg_file in DG_LAYER_FILES:
+            key = os.path.splitext(dg_file)[0]
+            results['dg_layer_main' if key == 'dg_layer' else key] = os.path.join(dg_dir, dg_file)
+        return results
 
     def createInstance(self):
         """
@@ -907,16 +938,19 @@ def _process_region(job, parameters, context, feedback, log_line):
     process (regionwise_worker.py), so it may only depend on the job, the parameters (JSON-serializable
     in a worker) and the given context/feedback. log_line(str) writes one log line.
     Every step is skipped if its output has a .done marker (resume).
+    Without regions (job['whole_perimeter']) the same steps run once on the unclipped inputs, with the outputs
+    directly in result_dir.
     """
     overwrite = job['overwrite']
     region_name = job['region_name']
     is_small_region = job['is_small_region']
-    region_area_m2 = job['region_area_m2']
+    whole_perimeter = job.get('whole_perimeter', False)
+    region_area_m2 = job.get('region_area_m2')
     region_root_dir = job['region_root_dir']
     region_base_data_dir = os.path.join(region_root_dir, 'base_data_preprocessed')
     region_bk_process_dir = os.path.join(region_root_dir, 'bk_process')
-    output_vector = job['perimeter']
-    perimeter_buffered = job['perimeter_buffered']
+    output_vector = job.get('perimeter')
+    perimeter_buffered = job.get('perimeter_buffered')
     region_start = time.time()
 
     region_indent = '    '
@@ -926,13 +960,14 @@ def _process_region(job, parameters, context, feedback, log_line):
         region_log(f"[R {str(timedelta(seconds=round(time.time() - region_start)))}] {msg}")
 
     region_log("-------------------------------")
-    region_log(f"to {region_base_data_dir}")
+    region_log(f"to {region_root_dir if whole_perimeter else region_base_data_dir}")
 
     # region perimeter as prepared by the main workflow (crs for the small region fast path)
-    perimeter_layer = QgsVectorLayer(output_vector, "perimeter", "ogr")
-    if not perimeter_layer.isValid():
-        raise QgsProcessingException(f"Invalid region perimeter: {output_vector}")
-    region_geom = next(perimeter_layer.getFeatures()).geometry()
+    if not whole_perimeter:
+        perimeter_layer = QgsVectorLayer(output_vector, "perimeter", "ogr")
+        if not perimeter_layer.isValid():
+            raise QgsProcessingException(f"Invalid region perimeter: {output_vector}")
+        region_geom = next(perimeter_layer.getFeatures()).geometry()
 
     # Construct output file path for the clipped rasters
     vhm_10m_clipped = os.path.join(region_base_data_dir, 'VHM_10m.tif')
@@ -940,7 +975,7 @@ def _process_region(job, parameters, context, feedback, log_line):
 
     # small regions skip the raster clipping entirely - only needed as inputs to the stand
     # delineation chain, which the fast path below doesn't run
-    if not is_small_region:
+    if not is_small_region and not whole_perimeter:
         print(f"Clipping VHM10m / Coniferous raster with buffered perimeter")
 
         if overwrite or not _step_output_done(vhm_10m_clipped):
@@ -990,14 +1025,15 @@ def _process_region(job, parameters, context, feedback, log_line):
     parameters_region["config_file"] = ""
 
     # region input files (clipped vhm and mg)
-    parameters_region["perimeter"] = output_vector
-    parameters_region["vhm_10m"] = vhm_10m_clipped
-    parameters_region["coniferous_raster_for_classification"] = \
-        mg_10m_clipped if parameters["coniferous_raster_for_classification"] else None
+    if not whole_perimeter:
+        parameters_region["perimeter"] = output_vector
+        parameters_region["vhm_10m"] = vhm_10m_clipped
+        parameters_region["coniferous_raster_for_classification"] = \
+            mg_10m_clipped if parameters["coniferous_raster_for_classification"] else None
 
     # region outpoot roots
     parameters_region["output_root"] = region_root_dir
-    parameters_region["working_root"] = region_bk_process_dir
+    parameters_region["working_root"] = region_root_dir if whole_perimeter else region_bk_process_dir
     parameters_region["result_dir"] = region_root_dir
 
     parameters_region['output_stand_boundaries'] = os.path.join(region_bk_process_dir, "stand_boundaries.gpkg")
@@ -1016,7 +1052,8 @@ def _process_region(job, parameters, context, feedback, log_line):
     parameters_region['stands_merged'] = os.path.join(region_bk_process_dir, "stands_merged.gpkg")
 
     parameters_region["input_to_clean"] = parameters_region["stands_merged"]
-    parameters_region["output_stand_map_clean"] = os.path.join(region_bk_process_dir, 'TBk_Bestandeskarte.gpkg')
+    parameters_region["output_stand_map_clean"] = os.path.join(
+        region_bk_process_dir, 'stands_clean.gpkg' if whole_perimeter else 'TBk_Bestandeskarte.gpkg')
 
     parameters_region['final_stand_map_clean'] = os.path.join(region_bk_process_dir, "TBk_Bestandeskarte.gpkg")
 
@@ -1124,13 +1161,14 @@ def _process_region(job, parameters, context, feedback, log_line):
     # every vegetation pixel in the buffer counts as covered): keep only pixels whose
     # center lies in the (unbuffered) region perimeter for the mosaic, so they don't
     # overwrite the neighbouring regions
-    if overwrite or not _step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0])):
+    if not whole_perimeter and (
+            overwrite or not _step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0]))):
         _mask_dg_layers_to_perimeter(region_dg_dir, output_vector, region_dg_perimeter_dir)
         _mark_step_output_done(os.path.join(region_dg_perimeter_dir, DG_LAYER_FILES[0]), feedback)
 
     # coniferous raster: only the region's window (VRT, grid of the source raster kept),
     # add_coniferous_proportion() otherwise aggregates over the source raster's full extent
-    if job['coniferous_raster_src']:
+    if job.get('coniferous_raster_src'):
         bb = region_geom.boundingBox()
         parameters_region['coniferous_raster'] = raster_window_vrt(
             job['coniferous_raster_src'], (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
@@ -1150,14 +1188,18 @@ def _process_region(job, parameters, context, feedback, log_line):
     # CH-wide cache next to vhm_10m), masked to the region perimeter for the mosaic
     if parameters.get('calc_hdom_diff', True):
         region_diff = os.path.join(region_bk_process_dir, "diff_hdom_vhm.tif")
-        region_diff_perimeter = os.path.join(region_root_dir, "diff_hdom_vhm_perimeter.tif")
+        region_diff_perimeter = region_diff if whole_perimeter else \
+            os.path.join(region_root_dir, "diff_hdom_vhm_perimeter.tif")
         if overwrite or not _step_output_done(region_diff_perimeter):
             region_step("-> hdom diff")
             step_start = time.time()
-            bb = region_geom.boundingBox()
-            vhm_10m_window = raster_window_vrt(
-                job['vhm_10m_src'], (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
-                os.path.join(region_base_data_dir, 'VHM_10m_window.vrt'), buffer=20)
+            if whole_perimeter:  # label points next to vhm_10m, where TBkCreateProject expects them
+                vhm_10m_window = job['vhm_10m_src']
+            else:
+                bb = region_geom.boundingBox()
+                vhm_10m_window = raster_window_vrt(
+                    job['vhm_10m_src'], (bb.xMinimum(), bb.yMinimum(), bb.xMaximum(), bb.yMaximum()),
+                    os.path.join(region_base_data_dir, 'VHM_10m_window.vrt'), buffer=20)
             if vhm_10m_window:
                 if os.path.exists(region_diff):  # TBkPostprocessHdomDiff skips existing outputs
                     gdal.GetDriverByName('GTiff').Delete(region_diff)
@@ -1167,8 +1209,9 @@ def _process_region(job, parameters, context, feedback, log_line):
                     'diff_hdom_vhm': region_diff,
                     'vhm_10m_points': os.path.splitext(vhm_10m_window)[0] + "_points.gpkg",
                 }, context=context, feedback=feedback, is_child_algorithm=True)
-                _mask_raster_to_perimeter(region_diff, output_vector, region_diff_perimeter,
-                                          DIFF_NODATA, gdal.GDT_Int16)
+                if not whole_perimeter:
+                    _mask_raster_to_perimeter(region_diff, output_vector, region_diff_perimeter,
+                                              DIFF_NODATA, gdal.GDT_Int16)
                 _mark_step_output_done(region_diff_perimeter, feedback)
             region_step(f"<- hdom diff done ({str(timedelta(seconds=round(time.time() - step_start)))})")
         else:
