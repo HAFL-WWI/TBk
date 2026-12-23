@@ -77,7 +77,7 @@ params = {
     'VHM': f'{tbk_path}/data/basedata/vhm_ALS-FINTCH2021_HAFL_2012.tif',
     'perimeter': f'{tbk_path}/data/basedata/waldmaske_hafl_regions3_example.gpkg',
     'field_dissolve': 'region',
-    'roads': None,  # with roads (many parts, takes several minutes):
+    'roads': None,  # with roads (96 parts):
     # 'roads': f'{tbk_path}/data/basedata/base_data_preprocessed/swissTLM3D_TLM_STRASSE_HAFL_2023.gpkg',
     'output_root': f'{tbk_path}/data/tbk_test_output'}
 

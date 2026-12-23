@@ -53,26 +53,19 @@ from qgis.core.additions.edit import edit
 from qgis.utils import iface
 import os.path
 import processing
+from osgeo import gdal
 import logging
 from datetime import datetime
 import shutil
 import time
 
-from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.bk_processing import (simplify_polygons,
-                                              clip_polygons,
-                                              clip_to_perimeter,
-                                              eliminate_small_polygons,
-                                              merge_small_polygons,
-                                              delete_small_polygons,
-                                              buffer_polygons,
-                                              multipart_to_singlepart,
-                                              polygon_to_raster)
-
-from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.vhm_processing import (reclassify_vhm,
-                                               cut_vhm_to_perimeter,
-                                               focal_folder,
-                                               vhm_to_polygon,
-                                               sieve_vhm)
+from tbk_qgis.tbk.tools.C_stand_delineation.bk_ag.bk_processing import (classify_part,
+                                                                        simplify_polygons,
+                                                                        clip_to_perimeter,
+                                                                        eliminate_small_polygons,
+                                                                        merge_small_polygons,
+                                                                        stands_to_layer,
+                                                                        save_layer)
 from tbk_qgis.tbk.general.tbk_utilities import getVectorSaveOptions
 from tbk_qgis.tbk.tools.C_stand_delineation.tbk_qgis_processing_algorithm_toolsC import TBkProcessingAlgorithmToolC
 
@@ -314,7 +307,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         del_tmp = self.parameterAsBool(parameters, self.DEL_TMP, context)
         output_format = self.parameterAsInt(parameters, self.OUTPUT_FORMAT, context)
 
-        reclass_table = [-99,limit_ju,1, limit_ju,limit_sh1,2, limit_sh1,limit_sh2,3, limit_sh2,limit_bh1,4, limit_bh1,limit_bh2,5, limit_bh2,99,6]
+        limits = [limit_ju, limit_sh1, limit_sh2, limit_bh1, limit_bh2]
         
         # ------- Set paths -------#
         # General output path
@@ -332,16 +325,11 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         perimeter_dissolve_roads_path = os.path.join(perimeter_path, 'perimeter_dissolve_roads.gpkg')
         perimeter_clean_path = os.path.join(perimeter_path, 'perimeter_clean.gpkg')
 
-        # Paths for VHMs
-        vhm_clipped_path = os.path.join(wd_path, 'vhm_tiles')
-        os.makedirs(vhm_clipped_path, exist_ok=True)
-
         # Path for interim results
         features_path = os.path.join(wd_path, 'stand_maps')
         os.makedirs(features_path, exist_ok=True)
 
         # Path for final results
-        merged_output_path = os.path.join(features_path, 'bk_merged.gpkg')
         if output_format==0:
             final_output_path = os.path.join(wd_path, 'bk_final.gpkg')
         if output_format==1:
@@ -427,104 +415,62 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
             for i,feat in enumerate(perimeter_dissolve.getFeatures()):
                 perimeter_dissolve.changeAttributeValue(feat.id(), field_idx, i)
 
-        # Cut VHM to perimeter elements for separate calculation
-        log_step('Cut VHM to perimeter')
-        vhm_prefix = 'vhm_'
-        cut_vhm_to_perimeter(perimeter_dissolve, vhm, vhm_prefix, vhm_clipped_path)
+        # Mask per perimeter part, 5 m larger to remove edge effects
+        mask_path = os.path.join(perimeter_path, 'perimeter_buffer.gpkg')
+        processing.run("native:buffer", {'INPUT':perimeter_dissolve,'DISTANCE':5,'SEGMENTS':5,'END_CAP_STYLE':0,
+            'JOIN_STYLE':0,'MITER_LIMIT':2,'DISSOLVE':False,'OUTPUT':mask_path})
 
-        # Reclassification  
-        log_step('Reclassification of VHM')      
-        vhm_recl_prefix = 'vhm_recl_'        
-        reclassify_vhm(perimeter_dissolve, vhm_prefix, vhm_recl_prefix, reclass_table, vhm_clipped_path)
+        # (snapping to the roads can leave empty geometries)
+        parts = [(feat['id'], feat.geometry()) for feat in perimeter_dissolve.getFeatures()
+                 if not feat.geometry().isEmpty()]
+        crs = perimeter_dissolve.crs()
 
-        # Focal statistics SH1 (only Ju+SH1, 40% majority, 5m)
-        log_step('Focal statistics Ju+SH1')
-        focal_folder(perimeter_dissolve, window_size_sh1, 'SH1', weighting_sh1, vhm_clipped_path, "vhm_recl_", vhm_clipped_path, "vhm_focal1_", False)
-        
-        # Focal statistics all 1 (majority, 25m)
-        log_step('Focal statistics all 1')
-        focal_folder(perimeter_dissolve, window_size_all, 'majority', 0, vhm_clipped_path, "vhm_focal1_", vhm_clipped_path, "vhm_focal2_", False)
+        # Classification of the VHM and raw stands, separately for each perimeter part (in memory)
+        log_step(f'Classify VHM and create raw stands ({len(parts)} perimeter parts)')
+        vhm_ds = gdal.Open(vhm)
+        cell_size = vhm_ds.GetGeoTransform()[1]
+        if abs(cell_size - 1) > 0.01:
+            feedback.pushWarning(f"The VHM has a cell size of {cell_size:g} m. The method is made for 1 m: window sizes and "
+                                 f"the sieve threshold are in cells. Better resample the VHM to 1 m first.")
+        stands = []
+        for i, (part_id, _) in enumerate(parts):
+            if feedback.isCanceled():
+                break
+            stands.append(classify_part(vhm_ds, mask_path, part_id, limits, window_size_sh1, weighting_sh1,
+                                        window_size_all, shrink_distance, sieve_threshold))
+            feedback.setProgress(5 + 60 * (i + 1) / len(parts))
+        vhm_ds = None
 
-        # Focal statistics all 2 (majority, 25m)
-        log_step('Focal statistics all 2')
-        focal_folder(perimeter_dissolve, window_size_all, 'majority', 0, vhm_clipped_path, "vhm_focal2_", vhm_clipped_path, "vhm_focal3_", True)
-
-        # Shrink
-        log_step('Shrinking areas')
-        vhm_to_polygon(perimeter_dissolve, "vhm_focal3_", "vhm_poly_", vhm_clipped_path, features_path)
-        buffer_polygons(perimeter_dissolve, "vhm_poly_", "vhm_poly_negbuf_", features_path, -shrink_distance)
-
-        # Buffer
-        log_step('Buffering areas')
-        buffer_polygons(perimeter_dissolve, "vhm_poly_negbuf_", "vhm_poly_posbuf_", features_path, shrink_distance)
-        clip_polygons(perimeter_dissolve, "vhm_poly_", "vhm_poly_posbuf_", "vhm_poly_clipped_", features_path,)
-        multipart_to_singlepart(perimeter_dissolve, "vhm_poly_clipped_", "vhm_poly_posbuf_single_", features_path)
-        delete_small_polygons(perimeter_dissolve, "vhm_poly_posbuf_single_", "vhm_poly_minarea_", features_path, 100)
-
-        # Expand
-        log_step('Focal statistics expand')
-        polygon_to_raster(perimeter_dissolve, "vhm_poly_minarea_", "vhm_", "vhm_rasterized_", vhm_clipped_path, features_path)
-        focal_folder(perimeter_dissolve, window_size_all, 'expand', 0, vhm_clipped_path, "vhm_rasterized_", vhm_clipped_path, "vhm_expand_", False)
-
-        # Sieve small areas
-        log_step('Sieve small areas')
-        sieve_vhm(perimeter_dissolve, vhm_clipped_path, "vhm_expand_", vhm_clipped_path, "vhm_sieved_", sieve_threshold)
-
-        # Convert VHM to Polygon
-        log_step('Convert VHM to polygon')
-        source_prefix = "vhm_sieved_"
-        dest_prefix = "bk_raw_"
-        vhm_to_polygon(perimeter_dissolve, source_prefix, dest_prefix, vhm_clipped_path, features_path)        
-
-        # Simplify polygons
+        # Simplify polygons (one GRASS call for all perimeter parts)
         log_step('Simplify polygon geometry')
-        source_prefix = "bk_raw_"
-        dest_prefix = "bk_simple_"
-        simplify_polygons(perimeter_dissolve, source_prefix, dest_prefix, simplify_threshold, features_path)
+        stands = simplify_polygons(stands, simplify_threshold, crs, os.path.join(features_path, 'bk_raw.gpkg'),
+                                   os.path.join(features_path, 'bk_simple.gpkg'), feedback)
+        feedback.setProgress(80)
 
-        # Clip polygons
         log_step('Clip polygons to perimeter')
-        source_prefix = "bk_simple_"
-        dest_prefix = "bk_clip_"
-        clip_to_perimeter(perimeter_dissolve, source_prefix, dest_prefix, features_path)
-        
-        # Multipart to singlepart
-        log_step('Multipart to singleparts')
-        source_prefix = "bk_clip_"
-        dest_prefix = "bk_single_"
-        multipart_to_singlepart(perimeter_dissolve, source_prefix, dest_prefix, features_path)
-        
+        stands = [clip_to_perimeter(polygons, perimeter) for polygons, (_, perimeter) in zip(stands, parts)]
+
         # Combine polygons < 10a with neighbors based on common border
         log_step('Dissolve small polygons 1')
-        source_prefix = "bk_single_"
-        dest_prefix = "bk_merge_"
-        eliminate_small_polygons(perimeter_dissolve, source_prefix, dest_prefix, min_area_bk/2, features_path)
+        stands = eliminate_small_polygons(stands, min_area_bk/2, crs)
+        feedback.setProgress(90)
 
         # Combine polygons < 20a with neighbors based on similar development stages
         log_step('Dissolve small polygons 2')
-        source_prefix = "bk_merge_"
-        dest_prefix = "bk_def_"
-        merge_small_polygons(perimeter_dissolve, source_prefix, dest_prefix, min_area_bk, features_path)
+        stands = [merge_small_polygons(polygons, min_area_bk) for polygons in stands]
 
-        # Combine all polygons 
+        # Combine all polygons
         log_step('Combine all polygons and create final output')
-        source_prefix = "bk_def_"
-        paths = []
-        for feature in perimeter_dissolve.getFeatures():
-            id = feature['id']
-            name_bk = source_prefix + str(id) + '.gpkg'
-            bk_path = os.path.join(features_path, name_bk)
-            paths.append(bk_path)
-
-        processing.run("native:mergevectorlayers", {'LAYERS':paths,'CRS':None,'OUTPUT': merged_output_path})
-
-        processing.run("native:deletecolumn", {'INPUT': merged_output_path,'COLUMN': ['path', 'layer', 'cat'],'OUTPUT': final_output_path})
+        result = stands_to_layer(stands, [0] * len(stands), crs)
+        result.dataProvider().deleteAttributes([result.fields().indexOf('part')])
+        result.updateFields()
+        save_layer(result, final_output_path, 'GPKG' if output_format==0 else 'ESRI Shapefile')
 
         if del_tmp:
             log_step('Deleting all temporary files.')
             # Close the layers first, open files cannot be deleted on Windows
             perimeter_dissolve = perimeter_dissolve_singlepart = perimeter_split = algoOutput = param = feature = None
-            if not self._delete_folders([perimeter_path, features_path, vhm_clipped_path]):
+            if not self._delete_folders([perimeter_path, features_path]):
                 feedback.pushWarning(f"Some temporary files are still in use and could not be deleted: {wd_path}")
 
         return {self.OUTPUT_ROOT: output_root}
@@ -563,9 +509,9 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         return ('Stand delineation method of the canton of Aargau (Raffael Bienz), an alternative to "Generate BK". '
                 'It classifies a 1 m vegetation height model into development stages by height limits, smooths them and '
                 'converts them to stands. The perimeter can be split by owner (or another field) and by forest roads, '
-                'each part is processed separately (many parts take correspondingly longer).\n\n'
+                'each part is processed separately.\n\n'
                 'Output: bk_<timestamp>/bk_final (.gpkg or .shp) with the attribute ES (development stage): '
-                '1 = young growth, 2 = pole wood 1, 3 = pole wood 2, 4 = timber 1, 5 = timber 2, 6 = above timber 2.')
+                '1 = young growth, 2 = pole wood 1, 3 = pole wood 2, 4 = timber 1, 5 = timber 2, 6 = above timber 2, 0 = no VHM data.')
 
     def displayName(self):
         """

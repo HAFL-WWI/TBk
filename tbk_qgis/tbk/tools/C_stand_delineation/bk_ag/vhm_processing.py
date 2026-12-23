@@ -2,72 +2,26 @@
 # Functions for VHM processing
 # 07.12.2022
 # (C) Raffael Bienz
+#
+# All functions work in memory on the raster of one perimeter part (see classify_part in bk_processing.py)
 ######################################################################
-import os.path
-from osgeo import gdal
+from osgeo import gdal, ogr, osr
 import numpy as np
-from osgeo import osr
-from qgis.core import (QgsRasterLayer)
-import processing
+from qgis.core import QgsGeometry
 
-def delete_raster(raster):
-    '''Takes a raster as input and deletes it.'''
-    data = gdal.Open(raster, gdal.GA_ReadOnly)
-    driver = data.GetDriver()
-    data = None
-    if os.path.exists(raster):
-        driver.Delete(raster)
-
-def deleteRasterIfExists (raster_path):
-    '''Takes a path to a raster file as input and deletes it, if it exists.'''
-    if os.path.exists(raster_path):
-        delete_raster(raster_path)
-
-def reclassify_vhm(perimeter_dissolve, vhm_prefix, vhm_recl_prefix, reclass_table, vhm_clipped_path):
-    '''Takes perimeter features, prefixes, a lookup table and a path as inputs.
-        Reclassifies VHMs for each feature according to lookup table.
-        Saves raster at path.
+def cut_and_reclassify_vhm(vhm_ds, mask_path, part_id, limits):
+    '''Takes an open VHM, the path to the mask features, the id of a feature and the upper height limits of the classes as inputs.
+        Cuts the VHM to the feature and classifies it.
+        Returns an array with the classes (1 = lowest, 0 = outside or no data) and the geotransform.
     '''
-    for feature in perimeter_dissolve.getFeatures():
-        id = feature['id']
-        name_tile = vhm_prefix + str(id) + '.tif'
-        name_tile_recl = vhm_recl_prefix + str(id) + '.tif'
-        tile_recl_path = os.path.join(vhm_clipped_path, name_tile_recl)
-        vhm_temp = QgsRasterLayer(os.path.join(vhm_clipped_path, name_tile))
-        raster_reclass = processing.run("native:reclassifybytable",
-            {'INPUT_RASTER':vhm_temp, 'TABLE':reclass_table, 'RASTER_BAND':1, 'DATA_TYPE':1, 'OUTPUT':'TEMPORARY_OUTPUT'})['OUTPUT']
-        
-        par = {'FIELD': 'id', 'INPUT': perimeter_dissolve, 'OPERATOR': 0, 'OUTPUT': 'TEMPORARY_OUTPUT', 'VALUE': id}
-        mask = processing.run("qgis:extractbyattribute", par)
-
-        # Buffer to remove edge effects
-        mask_buf = processing.run("native:buffer", {'INPUT':mask['OUTPUT'],'DISTANCE':5,'SEGMENTS':5,'END_CAP_STYLE':0,
-            'JOIN_STYLE':0,'MITER_LIMIT':2,'DISSOLVE':False,'OUTPUT':'TEMPORARY_OUTPUT'})
-
-        par = {'INPUT': raster_reclass, 'MASK': mask_buf['OUTPUT'], 'NODATA': 0, 'ALPHA_BAND': False, 'CROP_TO_CUTLINE' : True, 'KEEP_RESOLUTION': False,
-        'SET_RESOLUTION' : False, 'OPTIONS': '', 'DATA_TYPE': 1, 'OUTPUT': tile_recl_path}
-        processing.run("gdal:cliprasterbymasklayer", par)['OUTPUT']
-
-def cut_vhm_to_perimeter(perimeter_dissolve, vhm, vhm_prefix, vhm_clipped_path):
-    '''Takes perimeter features, a VHM, prefixes and a path as inputs.
-        Cuts VHM to features.
-        Saves VHM at path.
-    '''
-    for feature in perimeter_dissolve.getFeatures():
-        id = feature['id']
-            
-        par = {'FIELD': 'id', 'INPUT': perimeter_dissolve, 'OPERATOR': 0, 'OUTPUT': 'TEMPORARY_OUTPUT', 'VALUE': id}
-        mask = processing.run("qgis:extractbyattribute", par)
-
-        # Buffer to remove edge effects
-        mask_buf = processing.run("native:buffer", {'INPUT':mask['OUTPUT'],'DISTANCE':5,'SEGMENTS':5,'END_CAP_STYLE':0,
-            'JOIN_STYLE':0,'MITER_LIMIT':2,'DISSOLVE':False,'OUTPUT':'TEMPORARY_OUTPUT'})
-
-        name_tile = vhm_prefix + str(id) + '.tif'
-        par = {'INPUT': vhm, 'MASK': mask_buf['OUTPUT'], 'NODATA': None, 'ALPHA_BAND': True, 'CROP_TO_CUTLINE' : True, 'KEEP_RESOLUTION': False,
-        'SET_RESOLUTION' : False, 'OPTIONS': '', 'DATA_TYPE': 0, 'OUTPUT': os.path.join(vhm_clipped_path, name_tile)}
-        
-        processing.run('gdal:cliprasterbymasklayer', par)
+    ds = gdal.Warp('', vhm_ds, format='MEM', cutlineDSName=mask_path, cutlineWhere=f'id = {part_id}',
+                   cropToCutline=True, dstAlpha=True)
+    if ds is None:
+        raise RuntimeError(f'The VHM could not be cut to perimeter part {part_id}: {gdal.GetLastErrorMsg()}')
+    vhm_arr = ds.GetRasterBand(1).ReadAsArray()
+    inside = (ds.GetRasterBand(ds.RasterCount).ReadAsArray() > 0) & np.isfinite(vhm_arr) & (vhm_arr > -99)
+    classes = np.where(inside, np.digitize(vhm_arr, limits, right=True) + 1, 0).astype(np.uint8)
+    return classes, ds.GetGeoTransform()
 
 def window_counts(mask, window_radius):
     '''Takes a boolean array and a radius as inputs.
@@ -97,96 +51,69 @@ def window_majority(array, window_radius):
         best_count[better] = count[better]
     return best_class
 
-def focal(raster_layer, window_radius, method, weighting_sh1, output_path, set_no_data):
-    '''Takes a raster, radius, method, weighting parameter and a path as inputs.
-        Performs a focal statistics of the raster.
-        Saves the raster to the path.
-    '''
-    # Load data as array
-    ds = gdal.Open(raster_layer.dataProvider().dataSourceUri())
-    vhm_arr = ds.GetRasterBand(1).ReadAsArray()
-
-    # Get dimensions of raster
-    n_rows, n_cols = vhm_arr.shape
-
-    # Calculate new values for all cells
-    if method=='majority':
-        vhm_arr_new = np.where(vhm_arr == 0, 0, window_majority(vhm_arr, window_radius))
-
-    elif method=='SH1':
-        count_ju = window_counts(vhm_arr == 1, window_radius)
-        count_sh1 = window_counts(vhm_arr == 2, window_radius)
-        prop_sh1 = count_sh1 / np.maximum(count_ju + count_sh1, 1)
-        is_ju_sh1 = (vhm_arr == 1) | (vhm_arr == 2)
-        vhm_arr_new = np.where(is_ju_sh1, np.where(prop_sh1 >= weighting_sh1/100, 2, 1), vhm_arr)
-
-    elif method=='expand':
-        vhm_arr_new = np.where(vhm_arr == 0, window_majority(vhm_arr, window_radius), vhm_arr)
-
-    else:
-        raise ValueError(f'Method not defined: {method}')
-
-    # Save as new raster
-    geotransform = ds.GetGeoTransform()
-    prj = ds.GetProjection()
-    driver = gdal.GetDriverByName("GTiff")
-    dst_ds = driver.Create(output_path, n_cols, n_rows, 1, 1)
-
-    dst_ds.GetRasterBand(1).WriteArray(vhm_arr_new)
-    if set_no_data:
-        dst_ds.GetRasterBand(1).SetNoDataValue(0)
-    dst_ds.SetGeoTransform(geotransform)
-    srs = osr.SpatialReference(wkt = prj)
-    dst_ds.SetProjection( srs.ExportToWkt())
-    dst_ds = None
-    ds = None
-    
-def focal_folder (perimeter_dissolve, window_size, method, weighting_sh1, source_path, source_prefix, dest_path, dest_prefix, set_no_data):
-    '''
-    Takes perimeter features, prefixes, a window size, a method, weighting parameter, no data value and paths as inputs. 
-    Performs focal statistics for all rasters at a given path.
-    Saves the rasters to the output path.
+def focal(array, window_size, method, weighting_sh1=0):
+    '''Takes an array of classes, a window size, a method and a weighting parameter as inputs.
+        Returns the focal statistics of the array.
     '''
     window_radius = round(window_size/2-0.1)
 
-    for feature in perimeter_dissolve.getFeatures():
-        id = feature['id']
-        name_tile_source = source_prefix + str(id) + '.tif'
-        vhm_temp = QgsRasterLayer(os.path.join(source_path, name_tile_source))
+    if method=='majority':
+        return np.where(array == 0, 0, window_majority(array, window_radius)).astype(np.uint8)
 
-        name_tile_focal = dest_prefix + str(id) + '.tif'
-        tile_focal_path = os.path.join(dest_path, name_tile_focal)
+    elif method=='SH1':
+        count_ju = window_counts(array == 1, window_radius)
+        count_sh1 = window_counts(array == 2, window_radius)
+        prop_sh1 = count_sh1 / np.maximum(count_ju + count_sh1, 1)
+        is_ju_sh1 = (array == 1) | (array == 2)
+        return np.where(is_ju_sh1, np.where(prop_sh1 >= weighting_sh1/100, 2, 1), array).astype(np.uint8)
 
-        focal(vhm_temp, window_radius, method, weighting_sh1, tile_focal_path, set_no_data)
+    elif method=='expand':
+        return np.where(array == 0, window_majority(array, window_radius), array).astype(np.uint8)
 
-def sieve_vhm(perimeter_dissolve, source_path, source_prefix, dest_path, dest_prefix, sieve_thresh):
-    '''
-    Takes perimeter features, prefixes, a sieving threshold and paths as inputs. 
-    Combines areas under the threshold with neighbors.
-    Saves the rasters to the output path.
-    '''
-    for feature in perimeter_dissolve.getFeatures():
-        id = feature['id']
-        name_tile_source = source_prefix + str(id) + '.tif'
-        vhm_temp = QgsRasterLayer(os.path.join(source_path, name_tile_source))
+    raise ValueError(f'Method not defined: {method}')
 
-        name_tile_out = dest_prefix + str(id) + '.tif'
-        tile_out_path = os.path.join(dest_path, name_tile_out)
-        processing.run("gdal:sieve", {'INPUT': vhm_temp,'THRESHOLD':sieve_thresh,'EIGHT_CONNECTEDNESS':False,'NO_MASK':False,'MASK_LAYER':None,'EXTRA':'','OUTPUT':tile_out_path})
+def array_to_dataset(array, geotransform):
+    '''Takes an array and a geotransform as inputs. Returns them as raster dataset in memory.'''
+    ds = gdal.GetDriverByName('MEM').Create('', array.shape[1], array.shape[0], 1, gdal.GDT_Byte)
+    ds.SetGeoTransform(geotransform)
+    ds.GetRasterBand(1).WriteArray(array)
+    return ds
 
-def vhm_to_polygon(perimeter_dissolve, source_prefix, dest_prefix, vhm_clipped_path, out_path):
-    '''
-    Takes perimeter features, prefixes, a sieving threshold and paths as inputs. 
-    Converts a raster dataset to a polygon dataset.
-    Saves the features as gpkg.
-    '''
-    for feature in perimeter_dissolve.getFeatures():
-        id = feature['id']
-        name_tile_source = source_prefix + str(id) + '.tif'
-        vhm_temp = QgsRasterLayer(os.path.join(vhm_clipped_path, name_tile_source))
+def memory_layer():
+    '''Returns an empty OGR polygon layer in memory with the field ES (and its data source, which has to be kept).'''
+    ds = ogr.GetDriverByName('Memory').CreateDataSource('')
+    layer = ds.CreateLayer('es', None, ogr.wkbPolygon)
+    layer.CreateField(ogr.FieldDefn('ES', ogr.OFTInteger))
+    return ds, layer
 
-        name_gpkg = dest_prefix + str(id) + '.gpkg'
-        path_output = os.path.join(out_path, name_gpkg)
+def sieve(array, sieve_thresh):
+    '''Takes an array of classes and a sieving threshold as inputs. Combines areas under the threshold with neighbors.'''
+    ds = array_to_dataset(array, (0, 1, 0, 0, 0, -1))
+    band = ds.GetRasterBand(1)
+    gdal.SieveFilter(band, None, band, sieve_thresh, 4)
+    return band.ReadAsArray()
 
-        processing.run('gdal:polygonize', {'INPUT': vhm_temp, 'BAND':1, 'FIELD':"ES", 'OUTPUT':path_output})
+def array_to_polygons(array, geotransform, skip_zero):
+    '''Takes an array of classes and its geotransform as inputs. Returns its areas as list of (geometry, class).'''
+    raster = array_to_dataset(array, geotransform)
+    band = raster.GetRasterBand(1)
+    ds, layer = memory_layer()
+    gdal.Polygonize(band, band if skip_zero else None, layer, 0)
+    polygons = []
+    for feature in layer:
+        geometry = QgsGeometry()
+        geometry.fromWkb(bytes(feature.GetGeometryRef().ExportToWkb()))
+        polygons.append((geometry, feature.GetField(0)))
+    return polygons
 
+def polygons_to_array(polygons, shape, geotransform):
+    '''Takes a list of (geometry, class) and the shape and geotransform of an array as inputs. Returns the polygons as array.'''
+    raster = array_to_dataset(np.zeros(shape, dtype=np.uint8), geotransform)
+    ds, layer = memory_layer()
+    for geometry, es in polygons:
+        feature = ogr.Feature(layer.GetLayerDefn())
+        feature.SetField(0, es)
+        feature.SetGeometry(ogr.CreateGeometryFromWkb(bytes(geometry.asWkb())))
+        layer.CreateFeature(feature)
+    gdal.RasterizeLayer(raster, [1], layer, options=['ATTRIBUTE=ES'])
+    return raster.GetRasterBand(1).ReadAsArray()
