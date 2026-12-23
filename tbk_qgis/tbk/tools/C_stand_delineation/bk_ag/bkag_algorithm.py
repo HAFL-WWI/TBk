@@ -106,6 +106,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
     LIMIT_BH2 = 'limit_bh2'
     OUTPUT_FORMAT = "output_format"
     DEL_TMP = "del_tmp"
+    CREATE_SUBDIR_TIME = "create_subdir_time"
 
 
     def initAlgorithm(self, config=None):
@@ -280,6 +281,13 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
             defaultValue=True)
         self.addAdvancedParameter(parameter)
 
+        parameter = QgsProcessingParameterBoolean(
+            self.CREATE_SUBDIR_TIME,
+            self.tr("Create subfolder with timestamp"),
+            defaultValue=True)
+        parameter.setHelp("Without subfolder, an existing bk_final in the output folder is overwritten.")
+        self.addAdvancedParameter(parameter)
+
         # QGIS shows declared outputs as links at the end of the log
         self.addOutput(QgsProcessingOutputFolder(self.RESULT_DIR, self.tr('Result folder')))
 
@@ -310,18 +318,38 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         limit_bh1 = self.parameterAsInt(parameters, self.LIMIT_BH1, context)
         limit_bh2 = self.parameterAsInt(parameters, self.LIMIT_BH2, context)
         del_tmp = self.parameterAsBool(parameters, self.DEL_TMP, context)
+        create_subdir_time = self.parameterAsBool(parameters, self.CREATE_SUBDIR_TIME, context)
         output_format = self.parameterAsInt(parameters, self.OUTPUT_FORMAT, context)
 
         limits = [limit_ju, limit_sh1, limit_sh2, limit_bh1, limit_bh2]
         
         # ------- Set paths -------#
         # General output path
-        wd_path = os.path.join(output_root,f'bk_{datetime.now().strftime("%Y%m%d-%H%M")}')
-        #wd_path = os.path.join(output_root,f'bk_test') # For testing
+        wd_path = output_root
+        if create_subdir_time:
+            wd_path = os.path.join(output_root,f'bk_{datetime.now().strftime("%Y%m%d-%H%M")}')
         os.makedirs(wd_path, exist_ok=True)
 
+        # Path for final results
+        if output_format==0:
+            final_output_path = os.path.join(wd_path, 'bk_final.gpkg')
+        if output_format==1:
+            final_output_path = os.path.join(wd_path, 'bk_final.shp')
+        if os.path.exists(final_output_path):
+            try:
+                os.rename(final_output_path, final_output_path)  # fails if it is open, checked before the long run
+            except OSError:
+                raise QgsProcessingException(
+                    f"Cannot overwrite the existing file:\n{final_output_path}\n"
+                    "Maybe it is open in QGIS or in another program? Remove the layer from the QGIS project "
+                    "(or close the other program) and try again, or choose another output folder.")
+
+        # Temporary files in a folder of their own: it is deleted, and wd_path can contain other files of the user
+        tmp_path = os.path.join(wd_path, 'bk_ag_tmp')
+        self._delete_folders([tmp_path])  # leftovers of a cancelled run in the same folder
+
         # Paths for perimeters
-        perimeter_path = os.path.join(wd_path, 'perimeter')
+        perimeter_path = os.path.join(tmp_path, 'perimeter')
         os.makedirs(perimeter_path, exist_ok=True)
 
         perimeter_dissolve_path = os.path.join(perimeter_path, 'perimeter_dissolve.gpkg')
@@ -331,14 +359,9 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         perimeter_clean_path = os.path.join(perimeter_path, 'perimeter_clean.gpkg')
 
         # Path for interim results
-        features_path = os.path.join(wd_path, 'stand_maps')
+        features_path = os.path.join(tmp_path, 'stand_maps')
         os.makedirs(features_path, exist_ok=True)
 
-        # Path for final results
-        if output_format==0:
-            final_output_path = os.path.join(wd_path, 'bk_final.gpkg')
-        if output_format==1:
-            final_output_path = os.path.join(wd_path, 'bk_final.shp') 
 
         # ------- Setup logger -------#
         self._configure_logging(wd_path, 'bk_processing.log', context)
@@ -475,7 +498,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
             log_step('Deleting all temporary files.')
             # Close the layers first, open files cannot be deleted on Windows
             perimeter_dissolve = perimeter_dissolve_singlepart = perimeter_split = algoOutput = param = feature = None
-            if not self._delete_folders([perimeter_path, features_path]):
+            if not self._delete_folders([tmp_path]):
                 feedback.pushWarning(f"Some temporary files are still in use and could not be deleted: {wd_path}")
 
         return {self.RESULT_DIR: os.path.normpath(wd_path)}
@@ -515,7 +538,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
                 'It classifies a 1 m vegetation height model into development stages by height limits, smooths them and '
                 'converts them to stands. The perimeter can be split by owner (or another field) and by forest roads, '
                 'each part is processed separately.\n\n'
-                'Output: bk_<timestamp>/bk_final (.gpkg or .shp) with the attribute ES (development stage): '
+                'Output: bk_final (.gpkg or .shp), by default in a subfolder bk_<timestamp>, with the attribute ES (development stage): '
                 '1 = young growth, 2 = pole wood 1, 3 = pole wood 2, 4 = timber 1, 5 = timber 2, 6 = above timber 2, 0 = no VHM data.')
 
     def displayName(self):
