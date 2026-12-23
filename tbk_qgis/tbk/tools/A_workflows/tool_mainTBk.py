@@ -8,7 +8,7 @@ from osgeo import ogr, gdal
 
 from qgis.PyQt.QtWidgets import QApplication
 from qgis._core import QgsProcessingFeatureSourceDefinition, QgsFeatureRequest, QgsVectorLayer, QgsVectorFileWriter, \
-    QgsFeature, QgsProject, QgsProcessingException, QgsProcessingParameterBoolean, \
+    QgsFeature, QgsProject, QgsProcessingException, QgsProcessingParameterBoolean, QgsProcessingOutputFolder, \
     QgsProcessingMultiStepFeedback, QgsProcessingParameterField, QgsWkbTypes, QgsProcessingParameterNumber, \
     QgsApplication
 
@@ -156,6 +156,9 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         self._add_advanced_parameter(parameter)
 
         self._sort_parameters(self.PARAMETER_ORDER)
+
+        # QGIS shows declared outputs as links at the end of the log
+        self.addOutput(QgsProcessingOutputFolder('result_dir', "Result folder"))
 
     def processAlgorithm(self, parameters, context, feedback):
         """
@@ -798,7 +801,7 @@ class TBkAlgorithmMainWorkflow(TBkProcessingAlgorithmToolA):
         wf_log("====================================================================")
         wf_log(f"FINISHED — total processing time: {elapsed()} (h:min:sec)")
         wf_log("====================================================================")
-        results = {'TBk_Bestandeskarte': parameters['final_stand_map']}
+        results = {'result_dir': result_dir, 'TBk_Bestandeskarte': parameters['final_stand_map']}
         for dg_file in DG_LAYER_FILES:
             key = os.path.splitext(dg_file)[0]
             results['dg_layer_main' if key == 'dg_layer' else key] = os.path.join(dg_dir, dg_file)

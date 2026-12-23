@@ -40,6 +40,7 @@ from qgis.core import (QgsProcessing,
                        QgsProcessingParameterDefinition,
                        QgsProcessingParameterRasterLayer,
                        QgsProcessingParameterFolderDestination,
+                       QgsProcessingOutputFolder,
                        QgsProcessingParameterField,
                        QgsProcessingParameterBoolean,
                        QgsProcessingParameterEnum,
@@ -85,6 +86,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
     # calling from the QGIS console.
 
     OUTPUT_ROOT = 'output_root'
+    RESULT_DIR = 'result_dir'
     VHM = 'VHM'
     ROADS = 'roads'
     PERIMETER = 'perimeter'
@@ -277,6 +279,9 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
             self.tr("Delete temporary files"),
             defaultValue=True)
         self.addAdvancedParameter(parameter)
+
+        # QGIS shows declared outputs as links at the end of the log
+        self.addOutput(QgsProcessingOutputFolder(self.RESULT_DIR, self.tr('Result folder')))
 
                 
     def processAlgorithm(self, parameters, context, feedback):
@@ -473,7 +478,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
             if not self._delete_folders([perimeter_path, features_path]):
                 feedback.pushWarning(f"Some temporary files are still in use and could not be deleted: {wd_path}")
 
-        return {self.OUTPUT_ROOT: output_root}
+        return {self.RESULT_DIR: os.path.normpath(wd_path)}
 
     @staticmethod
     def _delete_folders(folders):
