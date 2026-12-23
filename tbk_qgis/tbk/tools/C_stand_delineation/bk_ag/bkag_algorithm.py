@@ -534,12 +534,43 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         """
         Returns a localised short help string for the algorithm.
         """
-        return ('Stand delineation method of the canton of Aargau (Raffael Bienz), an alternative to "Generate BK". '
-                'It classifies a 1 m vegetation height model into development stages by height limits, smooths them and '
-                'converts them to stands. The perimeter can be split by owner (or another field) and by forest roads, '
-                'each part is processed separately.\n\n'
-                'Output: bk_final (.gpkg or .shp), by default in a subfolder bk_<timestamp>, with the attribute ES (development stage): '
-                '1 = young growth, 2 = pole wood 1, 3 = pole wood 2, 4 = timber 1, 5 = timber 2, 6 = above timber 2, 0 = no VHM data.')
+        return """<p>Generates a forest stand map from a vegetation height model (VHM) with the method of the canton of Aargau (Raffael Bienz). An alternative to <i>Generate BK</i>: the stands follow <b>development stages</b> (fixed height classes) and can end at <b>forest roads</b> and <b>property borders</b>.</p>
+<p>Steps: split the perimeter by field and roads, classify the VHM by height, smooth the classes (moving windows), remove narrow and small areas, convert to polygons and simplify them, clip to the perimeter, merge small stands. Each part of the perimeter is processed separately, so no stand crosses its border.</p>
+
+<h3>Inputs</h3>
+<ul>
+<li><b>VHM 1m</b>: vegetation height in m. The method is made for a cell size of <b>1 m</b>, resample other rasters first (window sizes and the sieve threshold are in cells). A VHM with many small gaps can lead to too much young growth.</li>
+<li><b>Perimeter</b>: forest mask, the stand map is clipped to it.</li>
+<li><b>Perimeter field</b> (optional): areas with the same value, e.g. owner, are joined, and stands end at the borders between different values. Empty: the whole perimeter is joined.</li>
+<li><b>Forest roads</b> (optional, lines): stands end at the roads. More parts take a little longer.</li>
+</ul>
+
+<h3>Settings (advanced)</h3>
+<ul>
+<li><b>Upper limits</b>: heights in m that separate the development stages.</li>
+<li><b>Window sizes, percentage SH1</b>: smoothing. Larger windows give simpler stands. Among the cells of young growth and pole wood 1, a lower percentage favours pole wood 1 (SH1).</li>
+<li><b>Shrink and expand distance</b>: removes areas narrower than about twice this distance (in m).</li>
+<li><b>Minimum area for a stand</b>: smaller stands are merged with a neighbour, below half of this area with the one with the longest common border, otherwise with the one with the most similar stage. Stands without a neighbour in their part stay.</li>
+<li><b>Minimum area for perimeter polygons</b>: smaller parts of the perimeter are merged with a neighbouring part.</li>
+<li><b>Create subfolder with timestamp</b>: if switched off, an existing result in the output folder is overwritten.</li>
+</ul>
+
+<h3>Outputs</h3>
+<ul>
+<li><b>bk_final</b> (.gpkg or .shp): stand map with the attribute <b>ES</b> (development stage), here with the default limits:
+<br>1 = young growth (up to 7 m)
+<br>2 = pole wood 1 (7 - 14 m)
+<br>3 = pole wood 2 (14 - 20 m)
+<br>4 = timber 1 (20 - 25 m)
+<br>5 = timber 2 (25 - 30 m)
+<br>6 = above timber 2 (over 30 m)
+<br>0 = no VHM data</li>
+<li><b>bk_processing.log</b>: log file</li>
+<li><b>bk_ag_tmp</b>: intermediate results, only if <i>Delete temporary files</i> is switched off</li>
+</ul>
+
+<p>The stand map has no further attributes: no dominant height, crown coverage or coniferous proportion as in <i>Generate BK</i>.</p>
+<p align="right">Raffael Bienz (Kt. AG), BFH-HAFL</p>"""
 
     def displayName(self):
         """
