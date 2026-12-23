@@ -82,8 +82,8 @@ params = {
     'output_root': f'{tbk_path}/data/tbk_test_output'}
 
 # processing.run() doesn't fill in defaults for parameters missing from the dict
-alg = QgsApplication.processingRegistry().createAlgorithmById("TBk:Generate BK AG")
+alg = QgsApplication.processingRegistry().createAlgorithmById("TBk:1b Delineate Stands (BK AG)")
 for definition in alg.parameterDefinitions():
     params.setdefault(definition.name(), definition.defaultValue())
 
-processing.run("TBk:Generate BK AG", params)
+processing.run("TBk:1b Delineate Stands (BK AG)", params)

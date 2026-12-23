@@ -528,7 +528,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
         lowercase alphanumeric characters only and no spaces or other
         formatting characters.
         """
-        return 'Generate BK AG'
+        return '1b Delineate Stands (BK AG)'
 
     def shortHelpString(self):
         """
@@ -563,7 +563,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
 <br>3 = pole wood 2 (14 - 20 m)
 <br>4 = timber 1 (20 - 25 m)
 <br>5 = timber 2 (25 - 30 m)
-<br>6 = above timber 2 (over 30 m)
+<br>6 = timber 3 (over 30 m)
 <br>0 = no VHM data</li>
 <li><b>bk_processing.log</b>: log file</li>
 <li><b>bk_ag_tmp</b>: intermediate results, only if <i>Delete temporary files</i> is switched off</li>
