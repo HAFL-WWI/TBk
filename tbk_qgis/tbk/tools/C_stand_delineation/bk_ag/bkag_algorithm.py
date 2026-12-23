@@ -570,7 +570,7 @@ class BkAGAlgorithm(TBkProcessingAlgorithmToolC):
 </ul>
 
 <p>The stand map has no further attributes: no dominant height, crown coverage or coniferous proportion as in <i>Generate BK</i>.</p>
-<p align="right">Raffael Bienz (Kt. AG), BFH-HAFL</p>"""
+<p align="right">Raffael Bienz, Iris Wehrli (Kt. AG), BFH-HAFL</p>"""
 
     def displayName(self):
         """
